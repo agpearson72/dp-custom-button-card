@@ -1,32 +1,30 @@
-## Realistic Button Card Templates
+## DP Custom Button Card
 
-Neumorphic button card templates with dynamic color-reactive glow effects for Home Assistant dashboards.
+A high-fidelity, neumorphic Lovelace card for Home Assistant with dynamic color-reactive glow effects. A standalone custom element (`custom:dp-custom-button-card`) — no `custom:button-card` dependency, no YAML templates, no build step. Just one JS file.
 
-### What's Included
+### What's Included (v2.2.0)
 
-- **realistic_button** — Base template with neumorphic styling, color-matched glow, Twinkly palette support, badges, and state dots
-- **realistic_button_weather** — Animated rain drops, puddle ripples, and automatic day/night weather icons
-- **realistic_button_climate** — Large temperature display, setpoint/humidity footer, HVAC-action color tinting
-- **realistic_button_fireplace** — Animated flame glow with flicker and high/low/no-heat detection
-- **realistic_button_fan** — Speed-based spin animation with percentage labels
+- **standard** — Neumorphic button with color-matched glow, icon/picture, badge, state dot, and Twinkly effect/palette blending
+- **weather** — Animated rain drops, puddle ripples, and automatic day/night weather icons
+- **climate** — Large temperature display, setpoint/humidity/mode footer, HVAC-action color tinting, optional ambient sensor
+- **fireplace** — Animated CSS flame with drift/flicker, flat bottom tint, and High/Low/No-Heat level detection from any attribute or plain switch state
+- **fan** — Icon spin scaled to fan speed (percentage/speed/preset_mode aware) with a percentage or friendly-label readout
+- **Lock mode** — Double-tap-to-unlock with timed auto re-lock on any card type
+
 
 ### Requirements
 
-- [custom:button-card](https://github.com/custom-cards/button-card) (install via HACS)
+- [Home Assistant](https://www.home-assistant.io/) with the Lovelace UI
+- HACS optional — manual installation is supported
 
 ### Quick Start
 
 After installation, add to your dashboard:
 
 ```yaml
-button_card_templates: !include realistic_button_templates.yaml
-```
-
-Then use any template:
-
-```yaml
-type: custom:button-card
+type: custom:dp-custom-button-card
 entity: light.living_room
-template: realistic_button
 name: Living Room
 ```
+
+See the repository README for the full configuration reference.

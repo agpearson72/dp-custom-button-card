@@ -1,8 +1,8 @@
 /**
  * DP Custom Button Card
  * A high-fidelity, advanced Home Assistant Lovelace card converted from custom:button-card templates.
- * Supports glow filters, complex light color maps (including Twinkly blends), climate variants, and dynamic CSS rain animations.
- * v2.1.0
+ * Supports glow filters, complex light color maps (including Twinkly blends), climate variants, fireplace flame animation, fan speed spin, and dynamic CSS rain animations.
+ * v2.2.0
  */
 
 // ---------------------------------------------------------------------------
@@ -136,6 +136,39 @@ class DPCustomButtonCard extends HTMLElement {
         off_color: 'rgba(255,255,255,0.04)',
         unavailable_color: '#777',
         bg_tint_alpha: 0.18,
+        // Fireplace defaults
+        fireplace_attr: null,
+        fireplace_high_states: ['high', 'hi', 'max', 'on_high', 'on hi', 3],
+        fireplace_low_states: ['low', 'lo', 'min', 'on_low', 'on low', 2],
+        fireplace_noheat_states: ['on', 1],
+        fireplace_high_color: '#ff3b3b',
+        fireplace_low_color: '#ff3b3b',
+        fireplace_noheat_color: '#ff9900',
+        fireplace_full_glow: true,
+        fireplace_glow_alpha: 0.26,
+        flame_enabled: true,
+        flame_speed: '2.8s',
+        flame_flicker_speed: '1.3s',
+        flame_move_y_min: '0%',
+        flame_move_y_max: '-4%',
+        flame_scale_min: 1,
+        flame_scale_max: 0.95,
+        flame_flicker_min: 0.92,
+        flame_flicker_max: 1.08,
+        // Fan defaults
+        fan_control_entity: false,
+        fan_on_color: 'rgb(34,197,94)',
+        fan_off_color: 'var(--secondary-text-color)',
+        fan_unavailable_color: 'rgb(255,0,0)',
+        fan_speed_labels: { 33: 'Low', 66: 'Medium', 100: 'High' },
+        fan_spin_low: '2.3s',
+        fan_spin_med: '1.2s',
+        fan_spin_high: '.5s',
+        fan_low_threshold: 33,
+        fan_med_threshold: 66,
+        fan_value_attr: 'auto',
+        fan_glow_color: '#22c55e',
+        fan_glow_alpha: 0.3,
         ...(config.variables || {})
       },
       twinkly_effect_map: {
@@ -339,16 +372,21 @@ class DPCustomButtonCard extends HTMLElement {
     }
 
     // --- Determine Image Source ---
-    const wantPicture = (config.show_entity_picture === undefined) ? true : !!config.show_entity_picture;
+    const pictureDefault = (config.card_type === 'fan') ? false : true;
+    const wantPicture = (config.show_entity_picture === undefined) ? pictureDefault : !!config.show_entity_picture;
     const resolvedPicture = wantPicture
       ? (config.entity_picture || vars.picture || targetAttrs.entity_picture || null)
       : null;
 
+    // --- Fireplace / fan derived state ---
+    const fireplace = (config.card_type === 'fireplace') ? this._computeFireplaceLevel(entity, targetAttrs, vars) : null;
+    const fanInfo = (config.card_type === 'fan') ? this._computeFanSpeed(entity, vars) : null;
+
     // --- Compute derived values via sub-methods ---
     const icon = this._computeIcon(config, entity, targetAttrs, vars, states);
-    const iconColor = this._computeIconColor(config, targetAttrs, vars, stateStr, active);
-    const subtitleText = this._computeSubtitle(config, entity, targetAttrs, vars, stateStr);
-    const { cardBackground, cardBorder } = this._computeCardBackground(config, targetAttrs, vars, stateStr);
+    const iconColor = this._computeIconColor(config, targetAttrs, vars, stateStr, active, fireplace);
+    const subtitleText = this._computeSubtitle(config, entity, targetAttrs, vars, stateStr, fireplace, fanInfo);
+    const { cardBackground, cardBorder } = this._computeCardBackground(config, targetAttrs, vars, stateStr, fireplace);
 
     // --- Box Shadow ---
     const boxShadow = active
@@ -369,7 +407,7 @@ class DPCustomButtonCard extends HTMLElement {
     const gridLayout = (config.card_type === 'climate')
       ? this._buildClimateLayout({ config, vars, styles, icon, targetAttrs, states, subtitleText,
           styleImgCell, styleIcon, styleBadge, styleName, styleLabel })
-      : this._buildStandardLayout({ config, vars, icon, resolvedPicture, subtitleText, entity,
+      : this._buildStandardLayout({ config, vars, icon, resolvedPicture, subtitleText, entity, fanInfo, fireplace,
           styleImgCell, styleIcon, styleEntityPicture, styleBadge, styleName, styleState, styleLabel });
 
     // --- Build stylesheet ---
@@ -378,8 +416,14 @@ class DPCustomButtonCard extends HTMLElement {
       underGlowStyle, glowStyle, extraStyles, lockEnabled, flexAlignment, weatherRainMarkup
     });
 
+    // --- Fireplace animated flame layer ---
+    const esc = DPCustomButtonCard._esc;
+    const flameMarkup = (config.card_type === 'fireplace' && fireplace && vars.flame_enabled !== false)
+      ? `<div class="flame-layer" style="--flame-color:${esc(fireplace.color)};--flame-speed:${esc(String(vars.flame_speed))};--flame-flicker-speed:${esc(String(vars.flame_flicker_speed))};--flame-y-min:${esc(String(vars.flame_move_y_min))};--flame-y-max:${esc(String(vars.flame_move_y_max))};--flame-scale-min:${esc(String(vars.flame_scale_min))};--flame-scale-max:${esc(String(vars.flame_scale_max))};--flame-bright-min:${esc(String(vars.flame_flicker_min))};--flame-bright-max:${esc(String(vars.flame_flicker_max))}"></div>`
+      : '';
+
     // --- Mount ---
-    this._mountHTML(stylesheet, gridLayout, { config, vars, lockEnabled, styleCard, weatherRainMarkup });
+    this._mountHTML(stylesheet, gridLayout, { config, vars, lockEnabled, styleCard, weatherRainMarkup, flameMarkup });
   }
 
   _computeIcon(config, entity, targetAttrs, vars, states) {
@@ -388,7 +432,7 @@ class DPCustomButtonCard extends HTMLElement {
     }
     if (config.icon) return config.icon;
 
-    let icon = 'mdi:lightbulb';
+    let icon = (config.card_type === 'fireplace') ? 'mdi:fire' : ((config.card_type === 'fan') ? 'mdi:fan' : 'mdi:lightbulb');
     const stateStr = entity ? entity.state : '';
     if (vars.icon_name) {
       icon = vars.icon_name;
@@ -402,7 +446,7 @@ class DPCustomButtonCard extends HTMLElement {
     return icon;
   }
 
-  _computeIconColor(config, targetAttrs, vars, stateStr, active) {
+  _computeIconColor(config, targetAttrs, vars, stateStr, active, fireplace) {
     let iconColor = 'var(--secondary-text-color)';
 
     if (config.card_type === 'climate') {
@@ -414,6 +458,13 @@ class DPCustomButtonCard extends HTMLElement {
       else if (combined.includes('auto')) iconColor = vars.auto_color;
       else if (combined.includes('fan')) iconColor = vars.fan_color;
       else if (combined.includes('dry')) iconColor = vars.dry_color;
+    } else if (config.card_type === 'fireplace') {
+      if (stateStr === 'unavailable') return '#777';
+      if (fireplace) return fireplace.color;
+    } else if (config.card_type === 'fan') {
+      if (stateStr === 'unavailable') return vars.fan_unavailable_color;
+      if (active || stateStr === 'on') return vars.fan_on_color;
+      return vars.fan_off_color;
     } else if (active || stateStr === 'on') {
       if (vars.icon_color_matches_light === false) {
         iconColor = 'inherit';
@@ -424,12 +475,16 @@ class DPCustomButtonCard extends HTMLElement {
     return iconColor;
   }
 
-  _computeSubtitle(config, entity, targetAttrs, vars, stateStr) {
+  _computeSubtitle(config, entity, targetAttrs, vars, stateStr, fireplace, fanInfo) {
     if (config.card_type === 'climate') return ''; // handled structurally in climate layout
 
     let subtitleText = '';
     if (vars.subtitle) {
       subtitleText = vars.subtitle;
+    } else if (config.card_type === 'fireplace') {
+      subtitleText = fireplace ? fireplace.label : '';
+    } else if (config.card_type === 'fan') {
+      subtitleText = fanInfo ? fanInfo.label : '';
     } else if (entity) {
       if (targetAttrs.brightness != null) {
         subtitleText = `${Math.round(targetAttrs.brightness / 2.54)}%`;
@@ -441,7 +496,7 @@ class DPCustomButtonCard extends HTMLElement {
     return subtitleText;
   }
 
-  _computeCardBackground(config, targetAttrs, vars, stateStr) {
+  _computeCardBackground(config, targetAttrs, vars, stateStr, fireplace) {
     let cardBackground = 'var(--ha-card-background, var(--card-background-color))';
     let cardBorder = '1px solid rgba(255,255,255,0.06)';
 
@@ -464,6 +519,13 @@ class DPCustomButtonCard extends HTMLElement {
         tint = clr + Math.round(alpha * 255).toString(16).padStart(2, '0');
       }
       cardBackground = `linear-gradient(0deg, ${tint}, transparent 70%), var(--ha-card-background, var(--card-background-color))`;
+    } else if (config.card_type === 'fireplace') {
+      // Flat bottom tint in the flame color (the animated flame layer adds motion)
+      if (fireplace && vars.fireplace_full_glow !== false) {
+        const c = this._hexToRgb(fireplace.color);
+        const a = Math.max(0, Math.min(1, Number(vars.fireplace_glow_alpha ?? 0.26)));
+        cardBackground = `linear-gradient(0deg, rgba(${c.r},${c.g},${c.b},"${a}) 0%, transparent 75%), var(--ha-card-background, var(--card-background-color))`;
+      }
     } else if (['on', 'open'].includes(stateStr)) {
       cardBackground = `linear-gradient(145deg, ${vars.accent}1A, var(--ha-card-background, var(--card-background-color)))`;
       cardBorder = `1px solid ${vars.accent}66`;
@@ -472,19 +534,25 @@ class DPCustomButtonCard extends HTMLElement {
     return { cardBackground, cardBorder };
   }
 
-  _buildStandardLayout({ config, vars, icon, resolvedPicture, subtitleText, entity,
+  _buildStandardLayout({ config, vars, icon, resolvedPicture, subtitleText, entity, fanInfo, fireplace,
     styleImgCell, styleIcon, styleEntityPicture, styleBadge, styleName, styleState, styleLabel }) {
     const esc = DPCustomButtonCard._esc;
     const stateHidden = (config.show_state === false) ? 'display:none;' : '';
     const labelHidden = (config.show_label === false || !config.label) ? 'display:none;' : '';
     const name = config.name || (entity ? entity.attributes.friendly_name : 'Button');
 
+    let fanSpinStyle = '';
+    if (fanInfo && !fanInfo.off) {
+      const spinDur = fanInfo.tier === 'low' ? vars.fan_spin_low : (fanInfo.tier === 'med' ? vars.fan_spin_med : vars.fan_spin_high);
+      fanSpinStyle = `animation:dp-fan-spin ${esc(String(spinDur))} linear infinite;`;
+    }
+
     return `
       <div class="grid-container standard">
         <div class="icon-area" style="${styleImgCell}">
           ${resolvedPicture
             ? `<img src="${esc(resolvedPicture)}" class="entity-img" style="${styleEntityPicture}" alt=""/>`
-            : `<ha-icon icon="${esc(icon)}" style="${styleIcon}"></ha-icon>`}
+            : `<ha-icon icon="${esc(icon)}" style="${styleIcon}${fanSpinStyle}"></ha-icon>`}
         </div>
         <div class="badge-area" style="${styleBadge}">${vars.badge ? `<span>${esc(vars.badge)}</span>` : ''}</div>
         <div class="name-area" style="${styleName}">${esc(name)}</div>
@@ -689,6 +757,26 @@ class DPCustomButtonCard extends HTMLElement {
         100% { opacity: 0; width: 28px; height: 12px; }
       }
 
+      /* Fireplace flame animation */
+      .flame-layer {
+        position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: 1;
+        background: radial-gradient(ellipse 95% 75% at 50% 92%, var(--flame-color, #ff3b3b) 0%, transparent 64%);
+        opacity: .5; transform-origin: 50% 100%;
+        animation: dp-flame-move var(--flame-speed, 2.8s) ease-in-out infinite alternate,
+                   dp-flame-flicker var(--flame-flicker-speed, 1.3s) ease-in-out infinite;
+      }
+      @keyframes dp-flame-move {
+        from { transform: translateY(var(--flame-y-min, 0%)) scaleY(var(--flame-scale-max, .95)); }
+        to   { transform: translateY(var(--flame-y-max, -4%)) scaleY(var(--flame-scale-min, 1)); }
+      }
+      @keyframes dp-flame-flicker {
+        0%, 100% { filter: brightness(var(--flame-bright-min, .92)); }
+        50%      { filter: brightness(var(--flame-bright-max, 1.08)); }
+      }
+
+      /* Fan spin animation */
+      @keyframes dp-fan-spin { to { transform: rotate(360deg); } }
+
       /* User-supplied extra_styles (raw CSS) */
       ${extraStyles}
 
@@ -716,7 +804,7 @@ class DPCustomButtonCard extends HTMLElement {
       .lock-badge ha-icon { --mdc-icon-size: 13px; }`;
   }
 
-  _mountHTML(stylesheet, gridLayout, { config, vars, lockEnabled, styleCard, weatherRainMarkup }) {
+  _mountHTML(stylesheet, gridLayout, { config, vars, lockEnabled, styleCard, weatherRainMarkup, flameMarkup }) {
     const esc = DPCustomButtonCard._esc;
     const name = config.name || (this._lastEntity ? this._lastEntity.attributes.friendly_name : 'Button');
     const cardClass = [
@@ -732,10 +820,85 @@ class DPCustomButtonCard extends HTMLElement {
         <div class="layer gloss-layer"></div>
         <div class="layer underglow-layer"></div>
         <div class="layer glow-layer" style="${config.card_type === 'weather' && vars.weather_disable_base_glow ? 'display:none;opacity:0;' : ''}"></div>
+        ${flameMarkup || ''}
         ${weatherRainMarkup}
         ${gridLayout}
         ${lockEnabled ? `<div class="lock-badge" aria-hidden="true"><ha-icon icon="${this._locked ? 'mdi:lock' : 'mdi:lock-open-variant'}"></ha-icon></div>` : ''}
       </ha-card>`;
+  }
+
+  // =========================================================================
+  // Fireplace / Fan
+  // =========================================================================
+
+  _computeFireplaceLevel(entity, targetAttrs, vars) {
+    if (!entity || entity.state === 'unavailable') return null;
+    let raw = null;
+    if (vars.fireplace_attr && targetAttrs[vars.fireplace_attr] != null) {
+      raw = targetAttrs[vars.fireplace_attr];
+    } else {
+      for (const key of ['preset_mode', 'flame', 'level']) {
+        if (targetAttrs[key] != null) { raw = targetAttrs[key]; break; }
+      }
+      if (raw == null) raw = entity.state;
+    }
+    const norm = String(raw).trim().toLowerCase();
+    const matchList = (list) => (Array.isArray(list) ? list : []).some((v) => String(v).trim().toLowerCase() === norm);
+
+    let level = null, label = '', color = '';
+    if (matchList(vars.fireplace_high_states)) { level = 'high'; label = 'High'; color = vars.fireplace_high_color; }
+    else if (matchList(vars.fireplace_low_states)) { level = 'low'; label = 'Low'; color = vars.fireplace_low_color; }
+    else if (matchList(vars.fireplace_noheat_states)) { level = 'noheat'; label = 'No Heat'; color = vars.fireplace_noheat_color; }
+    return level ? { level, label, color } : null;
+  }
+
+  _computeFanSpeed(entity, vars) {
+    if (!entity || entity.state === 'unavailable') return null;
+    const attrs = entity.attributes || {};
+    const mode = String(vars.fan_value_attr || 'auto').toLowerCase();
+
+    const mapLegacy = (v) => {
+      if (v == null) return null;
+      const s = String(v).trim().toLowerCase();
+      if (s === 'off') return 0;
+      if (s === '1' || s === 'low') return 33;
+      if (s === '2' || s === 'medium' || s === 'med') return 66;
+      if (s === '3' || s === 'high' || s === 'on') return 100;
+      const n = Number(v);
+      return isFinite(n) ? Math.max(0, Math.min(100, n)) : null;
+    };
+
+    let pct = null;
+    if (mode === 'percentage') {
+      pct = attrs.percentage != null ? Number(attrs.percentage) : null;
+    } else if (mode === 'speed') {
+      pct = mapLegacy(attrs.speed);
+    } else if (mode === 'preset_mode') {
+      pct = mapLegacy(attrs.preset_mode != null ? attrs.preset_mode : entity.state);
+    } else { // auto: prefer percentage, then speed, then preset_mode
+      if (attrs.percentage != null) pct = Number(attrs.percentage);
+      else if (attrs.speed != null) pct = mapLegacy(attrs.speed);
+      else if (attrs.preset_mode != null) pct = mapLegacy(attrs.preset_mode);
+    }
+
+    if (entity.state === 'off') return { pct: 0, tier: 'off', off: true, label: 'Off' };
+    if (pct == null || !isFinite(pct)) {
+      // On but no speed data available — spin at medium pace with a generic label
+      return { pct: null, tier: 'med', off: false, label: 'On' };
+    }
+    pct = Math.max(0, Math.min(100, Number(pct)));
+    if (pct <= 0) return { pct: 0, tier: 'off', off: true, label: 'Off' };
+
+    const lowT = Number(vars.fan_low_threshold ?? 33);
+    const medT = Number(vars.fan_med_threshold ?? 66);
+    let tier;
+    if (pct <= lowT) tier = 'low';
+    else if (pct <= medT) tier = 'med';
+    else tier = 'high';
+
+    const labels = vars.fan_speed_labels || {};
+    const label = (labels[pct] != null) ? String(labels[pct]) : `${Math.round(pct)}%`;
+    return { pct, tier, off: false, label };
   }
 
   // =========================================================================
@@ -769,6 +932,13 @@ class DPCustomButtonCard extends HTMLElement {
     const ox = vars.glow_origin_x, oy = vars.glow_origin_y;
     const makeGrad = (col) => `radial-gradient(120% 85% at ${ox}% ${oy}%, ${col}, transparent 80%)`;
 
+    if (config.card_type === 'fireplace') return { bg: 'transparent', opacity: 0 }; // flame layer handles it
+    if (config.card_type === 'fan') {
+      const c = this._hexToRgb(vars.fan_glow_color);
+      const a = Math.max(0, Math.min(1, Number(vars.fan_glow_alpha ?? 0.3)));
+      return { bg: makeGrad(`rgba(${c.r},${c.g},${c.b},"${a})`), opacity: active ? 1 : 0 };
+    }
+
     const eff = (attrs.effect || attrs.movie || attrs.playlist);
     if (eff) {
       const raw = String(eff).toLowerCase().replace(/^\d+\s+/, '');
@@ -794,6 +964,13 @@ class DPCustomButtonCard extends HTMLElement {
     const rx = vars.glow_radius_x, ry = vars.glow_radius_y;
     const fall = vars.glow_falloff;
     const makeGrad = (stops) => `radial-gradient(${rx}% ${ry}% at ${ox}% ${oy}%, ${stops}, transparent ${fall}%)`;
+
+    if (config.card_type === 'fireplace') return { bg: 'transparent', opacity: 0 }; // flame layer handles it
+    if (config.card_type === 'fan') {
+      const c = this._hexToRgb(vars.fan_glow_color);
+      const a = Math.max(0, Math.min(1, Number(vars.fan_glow_alpha ?? 0.3)));
+      return { bg: makeGrad(`rgba(${c.r},${c.g},${c.b},"${a})`), opacity: (stateStr === 'on') ? 1 : 0 };
+    }
 
     // Palette blending logic
     const eff = (attrs.effect || attrs.movie || attrs.playlist);
@@ -1025,7 +1202,13 @@ class DPCustomButtonCard extends HTMLElement {
     switch (action) {
       case 'toggle': {
         if (!hass || !entityId) return;
-        hass.callService(entityId.split('.')[0], 'toggle', {}, { entity_id: entityId });
+        // Fan cards toggle the control entity when one is configured and no explicit action entity given
+        let targetEntity = entityId;
+        const vCache = (this._resolvedConfig && this._resolvedConfig.variables) || {};
+        if (this._config.card_type === 'fan' && !(actionCfg && actionCfg.entity) && vCache.fan_control_entity) {
+          targetEntity = String(vCache.fan_control_entity);
+        }
+        hass.callService(targetEntity.split('.')[0], 'toggle', {}, { entity_id: targetEntity });
         return;
       }
       case 'call-service':
@@ -1078,5 +1261,5 @@ window.customCards.push({
   type: "dp-custom-button-card",
   name: "DP Custom Button Card",
   preview: true,
-  description: "Advanced UI Component matching realistic lighting, climate variants, and wet physics."
+  description: "Advanced UI Component matching realistic lighting, climate, fireplace & fan variants, and wet physics."
 });
