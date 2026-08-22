@@ -1,18 +1,20 @@
 # DP Custom Button Card
 
-A high-fidelity, neumorphic Lovelace card for [Home Assistant](https://www.home-assistant.io/) with dynamic color-reactive glow, Twinkly effect/palette blending, animated weather effects, climate-aware tinting, an animated fireplace flame glow, and a fan-speed spin animation.
+A high-fidelity, neumorphic Lovelace card for [Home Assistant](https://www.home-assistant.io/) with dynamic color-reactive glow, Twinkly effect/palette blending, animated weather effects, climate-aware tinting, an animated fireplace flame, and speed-based fan spin.
 
 Unlike the original `custom:button-card` template project this was converted from, DP Custom Button Card is a **standalone custom card** (`custom:dp-custom-button-card`) — no `custom:button-card` dependency, no YAML templates, no build step. Just one JS file.
 
+> **Current release: v2.2.0.** All five card variants — `standard`, `weather`, `climate`, `fireplace` (animated flame), and `fan` (speed spin) — are fully implemented, along with the lock mode described below.
+
 ## Card Types
 
-| `card_type` | Description |
-|---|---|
-| `standard` (default) | Neumorphic button with dynamic glow, icon/picture, badge, state dot, and Twinkly-aware color matching |
-| `weather` | Adds animated rain drops, puddle/ripple effects, and automatic day/night icon switching |
-| `climate` | Large temperature readout, setpoint/humidity/mode footer, and HVAC-action color tinting |
-| `fireplace` | Animated flame glow with flicker, and high/low/no-heat state detection |
-| `fan` | Speed-based icon spin animation with percentage/speed labels |
+| `card_type` | Description | Status in v2.2.0 |
+|---|---|---|
+| `standard` (default) | Neumorphic button with dynamic glow, icon/picture, badge, state dot, and Twinkly-aware color matching | ✅ Implemented |
+| `weather` | Adds animated rain drops, puddle/ripple effects, and automatic day/night icon switching | ✅ Implemented |
+| `climate` | Large temperature readout, setpoint/humidity/mode footer, and HVAC-action color tinting | ✅ Implemented |
+| `fireplace` | Animated CSS flame (drift + flicker), flat bottom tint, and High/Low/No-Heat level detection from any attribute or plain switch state | ✅ Implemented |
+| `fan` | Icon spin whose duration scales with fan speed, plus a percentage/label readout in the state row | ✅ Implemented |
 
 ## Prerequisites
 
@@ -76,9 +78,11 @@ variables:
   show_humidity: true
 ```
 
-> **Why `card_type` and not `type`?** Home Assistant reserves the top-level `type: custom:dp-custom-button-card` key to select the custom element itself, and passes your whole config — including that literal string — into the card. So the card can't reuse `type` internally for its own `standard`/`weather`/`climate`/`fireplace`/`fan` variant; it uses `card_type` instead.
+> **Why `card_type` and not `type`?** Home Assistant reserves the top-level `type: custom:dp-custom-button-card` key to select the custom element itself, and passes your whole config — including that literal string — into the card. So the card can't reuse `type` internally for its own variant; it uses `card_type` instead.
 
 ### Fireplace Card
+
+The flame glow and label ("High"/"Low"/"No Heat") are driven by matching the entity's state (or a `fireplace_attr`/`preset_mode`/`flame`/`level` attribute) against `fireplace_high_states`/`fireplace_low_states`/`fireplace_noheat_states`. Plain switches work out of the box — state `on` renders as "No Heat" with an orange flame. The icon defaults to `mdi:fire` and takes on the active level's color; all flame motion is pure CSS (no JS timers) and fully tunable via variables.
 
 ```yaml
 type: custom:dp-custom-button-card
@@ -87,18 +91,30 @@ entity: switch.fireplace
 name: Fireplace
 ```
 
-The flame glow and label ("High"/"Low"/"No Heat") are driven by matching the entity's state (or `fireplace_attr`/`preset_mode`/`flame`/`level` attribute) against `fireplace_high_states`/`fireplace_low_states`/`fireplace_noheat_states`.
+For a multi-level fireplace, point it at an entity whose attribute carries the level (e.g. an `input_select`, or any entity exposing a `preset_mode`):
+
+```yaml
+type: custom:dp-custom-button-card
+card_type: fireplace
+entity: input_select.fireplace_mode
+name: Fireplace
+variables:
+  flame_speed: '3.2s'          # slower drift
+  fireplace_high_states: ['high', 'hi']
+```
 
 ### Fan Card
+
+Fan cards hide the entity picture by default (set `show_entity_picture: true` to bring it back) and show a speed readout in the state row — the raw percentage, or a friendly label from `fan_speed_labels`. The icon spins while the fan is on, with duration scaling by speed tier (`fan_spin_low`/`med`/`high`). Speed is resolved automatically from the modern `percentage`, legacy `speed`, or `preset_mode` attribute (force one with `fan_value_attr`). Tapping toggles `fan_control_entity` when set — handy for fans driven through a switch — otherwise it toggles the fan entity itself, unless you supply your own `tap_action`.
 
 ```yaml
 type: custom:dp-custom-button-card
 card_type: fan
 entity: fan.bedroom
 name: Bedroom Fan
+variables:
+  fan_control_entity: switch.bedroom_fan   # tap toggles the controlling switch
 ```
-
-By default, fan cards hide the entity picture and state row and show a speed label instead (percentage, or a mapped label from `fan_speed_labels`), and tapping calls `fan.toggle` on the entity (or `fan_control_entity`, if set) unless you supply your own `tap_action`.
 
 ## Configuration Reference
 
@@ -106,25 +122,27 @@ By default, fan cards hide the entity picture and state row and show a speed lab
 
 | Option | Default | Description |
 |---|---|---|
-| `entity` | *(required, unless `weather_condition_entity` is set)* | Entity ID to render |
+| `entity` | *(required)* ¹ | Entity ID to render. ¹ Not enforced on `standard` cards (a placeholder button renders if omitted); a `weather` card may instead rely solely on `variables.weather_condition_entity`. |
 | `card_type` | `standard` | Card variant: `standard`, `weather`, `climate`, `fireplace`, or `fan` (not to be confused with Lovelace's own `type: custom:dp-custom-button-card`) |
 | `name` | entity's `friendly_name` | Title text |
 | `label` | `''` | Small caption text under the main content |
 | `show_label` | `true` | Show/hide the `label` |
-| `show_state` | `true` | Show/hide the state/subtitle row (`standard` type only) |
+| `show_state` | `true` | Show/hide the state/subtitle row (`standard` and `weather` types) |
 | `show_entity_picture` | `true` | Whether to resolve and show an entity picture |
 | `entity_picture` | *(from entity)* | Force a specific picture URL |
 | `icon` | *(auto)* | Force a specific icon |
 | `aspect_ratio` | `1/1` | Card aspect ratio |
-| `size` | `28px` | Icon/picture size (standard & weather) |
-| `tap_action` | `{ action: 'toggle' }` | Action on tap — dispatched as a standard `hass-action` event |
-| `hold_action` | `{ action: 'more-info' }` | Action on hold |
-| `hold_time` | `800` | Milliseconds the button must be pressed before it counts as a hold instead of a tap |
+| `size` | `28px` | Icon/picture size (all types except `climate`, which uses `variables.icon_size_css`) |
+| `tap_action` | `{ action: 'toggle' }` | Action on tap — executed by the card; see [Actions](#actions) |
+| `hold_action` | `{ action: 'more-info' }` | Action on hold (right-click / long-press); see [Actions](#actions) |
+| `lock` | *(disabled)* | Lock mode settings (`enabled`, `duration`); see [Lock Mode](#lock-mode) |
 | `variables` | *(see below)* | Card-specific variables |
 | `twinkly_effect_map` | *(see below)* | Map of Twinkly effect name → solid glow color |
 | `twinkly_effect_palettes` | *(see below)* | Map of Twinkly effect name → multi-color palette array |
 | `styles` | `{}` | Per-element CSS overrides (see [Style Overrides](#style-overrides)) |
 | `extra_styles` | `''` | Raw CSS injected into the card's `<style>` block |
+
+> **Note:** v1 template options such as `hold_time` do not exist in the standalone card. Hold is triggered by right-click/long-press rather than a timed press (see [Actions](#actions)).
 
 Any string value anywhere in the config (including inside `variables`) may be a `[[[ ]]]` JS template, evaluated with `entity`, `states`, `hass`, `variables`, `user`, and `config` in scope — the same convention used by `custom:button-card`:
 
@@ -147,6 +165,10 @@ variables:
 | `icon_align` | `center` | Icon horizontal alignment: `center`, `left`, or `right` |
 | `icon_color_matches_light` | `true` | Match icon color to a light's RGB/HS/color-temp |
 | `show_gloss` | `false` | Show a top gloss highlight layer |
+| `gloss_top_opacity` | `0.18` | Opacity of the gloss gradient at the top edge |
+| `gloss_mid_opacity` | `0.06` | Opacity of the gloss gradient at its mid stop |
+| `gloss_mid_stop` | `25` | Position (%) of the gloss gradient's mid stop |
+| `gloss_break_stop` | `46` | Position (%) where the gloss fades to transparent |
 | `glow_for_non_lights` | `true` | Show glow for non-light entities when active |
 | `glow_non_light_color` | `var(--accent-color)` | Glow color for non-light entities |
 | `glow_non_light_opacity` | `0.35` | Glow opacity for non-light entities |
@@ -177,8 +199,8 @@ variables:
 | `weather_rain_entity` | `''` | Entity that triggers rain when active/numeric > 0 |
 | `weather_rain_color` | `#4fc3f7` | Rain drop and puddle color |
 | `weather_puddle_height` | `6` | Puddle height (%) |
-| `weather_rain_drops` | `16` | Number of rain drops |
-| `weather_rain_speed` | `1.2` | Rain animation speed multiplier |
+| `weather_rain_drops` | `16` | Number of rain drops (clamped to 4–40) |
+| `weather_rain_speed` | `1.2` | Rain animation time scale — each drop's fall duration is this value × (0.6–1.5 s), so **higher values make the rain slower** |
 | `weather_disable_base_glow` | `true` | Hide the base glow layer for weather cards |
 
 ### `variables` — `climate` Type
@@ -234,8 +256,6 @@ variables:
 | `fan_glow_color` | `#22c55e` | Glow color while on |
 | `fan_glow_alpha` | `0.3` | Glow opacity while on |
 
-By default `show_entity_picture` is `false` and `show_state` is `false` for `fan` cards (override either explicitly if you want them back).
-
 ### Twinkly Effect Color Maps
 
 `twinkly_effect_map` and `twinkly_effect_palettes` are **top-level config keys** (not under `variables`). Supplying either merges your entries on top of the built-in defaults (`carnival`, `rainbowvortex`, `rainbowpetri`, `plasma`, `3d flag`, `us bounce`, `usa flag`, `vertical flag`, `unicorn sun`, `glow`, `bright twinkle`):
@@ -269,6 +289,43 @@ styles:
 
 Supported keys: `card`, `icon`, `img_cell`, `entity_picture`, `name`, `state`, `label`, `badge`.
 
+## Actions
+
+Tap and hold actions are **executed by the card itself** — they are not forwarded to Lovelace as `hass-action` events. Supported action types:
+
+| Action | Config keys | Behavior |
+|---|---|---|
+| `none` | — | Do nothing (no haptic) |
+| `toggle` | optional `entity` override | Calls `<domain>.toggle` on the card's entity (or the action's own `entity`) |
+| `more-info` | optional `entity` override | Opens the more-info popup for the entity |
+| `call-service` / `perform-action` | `service` or `perform_action` (`domain.service`), `data`/`service_data`, `target` | Calls an arbitrary Home Assistant service |
+| `navigate` | `navigation_path`, `navigation_replace` | Navigates to another dashboard view |
+| `url` | `url_path`, `new_tab` (default `true`) | Opens a URL in a new tab, or the same tab with `new_tab: false` |
+
+Any other action type is silently ignored.
+
+- **Tap** — click/tap, or press `Enter`/`Space` while the card has keyboard focus.
+- **Hold** — right-click on desktop, long-press on touch devices. There is no configurable hold delay (the v1 template's `hold_time` option does not exist in the standalone card).
+- **Haptics** — every real action dispatches a bubbling `haptic` event: `light` for taps and `medium` for holds by default; override per-action with `tap_action.haptic` / `hold_action.haptic`.
+
+## Lock Mode
+
+Protect a button so it only fires after an explicit double-tap (useful on touch dashboards to prevent accidental toggles):
+
+```yaml
+type: custom:dp-custom-button-card
+entity: light.kitchen
+name: Kitchen
+lock:
+  enabled: true
+  duration: 5   # seconds the card stays unlocked after a double-tap (default 5; 0 = stay unlocked)
+```
+
+- While **locked**, taps play a shake animation and do nothing. The card is dimmed and shows a lock badge in the top-left corner.
+- A **double-tap** (two taps within 350 ms) unlocks the card for `duration` seconds, after which it automatically re-locks. With `duration: 0` the card stays unlocked until the dashboard reloads.
+- While **unlocked**, a single tap fires the real action and immediately re-locks; an amber pulse around the card indicates the armed (unlocked) state.
+- Lock state lives on the element, so it survives config edits within a session.
+
 ## Layout Tips
 
 These cards look best in a grid layout:
@@ -292,14 +349,16 @@ cards:
 
 ## Development
 
-`dist/dp-custom-button-card.js` is the entire card — there is no build step or template source file. Edit it directly and bump the version comment at the top of the file.
+`dist/dp-custom-button-card.js` is the entire card — there is no build step or template source file. Edit it directly and bump the version comment at the top of the file (currently **v2.2.0**).
 
 ### Project Structure
 
 ```
 ├── dist/
 │   └── dp-custom-button-card.js   ← the card (hand-edited, no build step)
-└── hacs.json                      ← HACS manifest
+├── hacs.json                      ← HACS manifest
+├── info.md                        ← HACS store description
+└── README.md
 ```
 
 ## Troubleshooting
@@ -313,3 +372,11 @@ cards:
 **Weather rain not animating?**
 
 Make sure `weather_rain_entity` points to an entity whose state is a positive number, or one of `on`/`wet`/`raining`/`rain`/`true`/`detected` — or set `weather_rain_enabled: true` to force it on.
+
+**Hold action never fires?**
+
+Hold is right-click on desktop or long-press on touch — it is not a timed left-click press-and-hold.
+
+**Some values look stale until the main entity changes.**
+
+The card re-renders only when its primary `entity`'s state object changes. Values derived from *other* entities — climate's `ambient_sensor`, the weather rain sensor, day/night icon switching (`sun.sun`), Twinkly group members, or `[[[ ]]]` templates that read other entities — refresh on the next change of the primary entity (or after a dashboard reload).
