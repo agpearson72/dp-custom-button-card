@@ -2,40 +2,79 @@
  * DP Custom Button Card
  * A high-fidelity, advanced Home Assistant Lovelace card converted from custom:button-card templates.
  * Supports glow filters, complex light color maps (including Twinkly blends), climate variants, and dynamic CSS rain animations.
- * v2.0.9
+ * v2.1.0
  */
 
-// Cache of compiled [[[ ]]] template bodies, keyed by source code, shared across all card instances.
+// ---------------------------------------------------------------------------
+// Template cache (module-level, shared across all card instances)
+// ---------------------------------------------------------------------------
 const _templateFnCache = new Map();
+const _TEMPLATE_CACHE_MAX = 500;
 
 class DPCustomButtonCard extends HTMLElement {
+
+  // =========================================================================
+  // Lifecycle
+  // =========================================================================
+
   constructor() {
     super();
     this.attachShadow({ mode: 'open' });
+    this._listenersAttached = false;
+    this._rainDrops = null;
+    this._rendered = false;
+  }
+
+  connectedCallback() {
+    if (this._listenersAttached) return;
+    this._listenersAttached = true;
+
+    // Event delegation on shadow root — survives innerHTML replacement
+    this.shadowRoot.addEventListener('click', (e) => {
+      if (e.target.closest('#button-surface')) this._handleTap();
+    });
+    this.shadowRoot.addEventListener('contextmenu', (e) => {
+      if (e.target.closest('#button-surface')) {
+        e.preventDefault();
+        this._handleAction('hold');
+      }
+    });
+    // Keyboard activation
+    this.shadowRoot.addEventListener('keydown', (e) => {
+      const surface = e.target.closest('#button-surface');
+      if (!surface) return;
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        this._handleTap();
+      }
+    });
+  }
+
+  disconnectedCallback() {
+    clearTimeout(this._unlockTimeout);
   }
 
   setConfig(config) {
-    // NOTE: `config.type` is Lovelace's own field identifying which custom
-    // element to instantiate (e.g. "custom:dp-custom-button-card") - HA
-    // passes it straight through into this config object. It is NOT this
-    // card's internal standard/weather/climate variant switch, even though
-    // an earlier version of this file mistakenly reused the same `type`
-    // key for that, which meant the variant switch was always overwritten
-    // by Lovelace's own value and the entity check below always saw a
-    // non-"standard" type. That variant switch now lives under
-    // `card_type` instead, which Lovelace never touches.
+    if (!config || typeof config !== 'object') {
+      throw new Error('dp-custom-button-card: invalid or missing configuration');
+    }
+
+    // Invalidate compiled templates so edited [[[ ]]] bodies recompile
+    DPCustomButtonCard.invalidateTemplates();
+
+    // 'card_type' (not 'type') — 'type' is reserved by Lovelace for element registration.
     const cardType = config.card_type || 'standard';
-    // 'standard' cards can act as plain action buttons (e.g. calling a
-    // service) with no underlying entity; climate/weather still need one
-    // to have anything meaningful to render.
+
     if (cardType !== 'standard' && !config.entity && !config.weather_condition_entity) {
       throw new Error("You must define an entity.");
     }
+
     if (this._locked === undefined) {
       this._locked = !!(config.lock && config.lock.enabled);
     }
+
     this._config = {
-      card_type: 'standard', // 'standard', 'weather', or 'climate'
+      card_type: 'standard',
       aspect_ratio: '1/1',
       size: '28px',
       ...config,
@@ -48,7 +87,7 @@ class DPCustomButtonCard extends HTMLElement {
         icon_name: null,
         icon_on: null,
         icon_off: null,
-        icon_align: 'center', // 'center', 'left', or 'right'
+        icon_align: 'center',
         glow_for_non_lights: true,
         glow_non_light_color: 'var(--accent-color)',
         glow_non_light_opacity: 0.35,
@@ -128,28 +167,67 @@ class DPCustomButtonCard extends HTMLElement {
         ...(config.twinkly_effect_palettes || {})
       }
     };
+
+    // Reset render state so the next hass update triggers a full re-render
+    this._rendered = false;
+    this._rainDrops = null;
   }
 
   set hass(hass) {
     this._hass = hass;
-    const entityId = this._config.entity;
+    const entityId = this._config?.entity;
     const entity = entityId ? hass.states[entityId] : null;
 
+    // No-op guard: HA reuses state object references when a state is unchanged,
+    // so reference equality is a valid "nothing changed" check for the primary entity.
+    if (this._rendered && this._lastEntity === entity) return;
+
     if (entityId && !entity && this._config.card_type !== 'weather') {
-      this.shadowRoot.innerHTML = `<ha-card style="color: red; padding: 16px;">Entity not found: ${entityId}</ha-card>`;
+      this.shadowRoot.innerHTML =
+        `<ha-card style="color: red; padding: 16px;">Entity not found: ${DPCustomButtonCard._esc(entityId)}</ha-card>`;
       return;
     }
 
     this._lastEntity = entity;
     this._lastStates = hass.states;
+    this._rendered = true;
     this.render(entity, hass.states, hass);
   }
 
-  disconnectedCallback() {
-    clearTimeout(this._unlockTimeout);
+  getCardSize() {
+    const ratio = String(this._config?.aspect_ratio || '1/1');
+    const parts = ratio.split('/').map(Number);
+    if (parts.length === 2 && parts[0] > 0 && parts[1] > 0) {
+      return Math.max(1, Math.round((parts[1] / parts[0]) * 2));
+    }
+    return 2;
   }
 
-  // --- [[[ ]]] Template Engine (original button-card syntax) ---
+  // =========================================================================
+  // Template Engine
+  // =========================================================================
+
+  static invalidateTemplates() {
+    _templateFnCache.clear();
+  }
+
+  static _compileTemplate(code) {
+    // Evict oldest entry when at capacity (Map preserves insertion order)
+    if (_templateFnCache.size >= _TEMPLATE_CACHE_MAX) {
+      const oldest = _templateFnCache.keys().next().value;
+      _templateFnCache.delete(oldest);
+    }
+    let fn;
+    try {
+      fn = new Function('entity', 'states', 'hass', 'variables', 'user', 'config', code);
+    } catch (e) {
+      console.error('DP Custom Button Card: template compile error', e, code);
+      fn = () => undefined;
+    }
+    _templateFnCache.set(code, fn);
+    return fn;
+  }
+
   _resolveTemplates(value, ctx) {
     if (typeof value === 'string') {
       const trimmed = value.trim();
@@ -157,13 +235,7 @@ class DPCustomButtonCard extends HTMLElement {
         const code = trimmed.slice(3, -3);
         let fn = _templateFnCache.get(code);
         if (!fn) {
-          try {
-            fn = new Function('entity', 'states', 'hass', 'variables', 'user', 'config', code);
-          } catch (e) {
-            console.error('DP Custom Button Card: template compile error', e, code);
-            fn = () => undefined;
-          }
-          _templateFnCache.set(code, fn);
+          fn = DPCustomButtonCard._compileTemplate(code);
         }
         try {
           return fn(ctx.entity, ctx.states, ctx.hass, ctx.variables, ctx.user, ctx.config);
@@ -177,20 +249,31 @@ class DPCustomButtonCard extends HTMLElement {
     if (Array.isArray(value)) return value.map((v) => this._resolveTemplates(v, ctx));
     if (value && typeof value === 'object') {
       const out = {};
-      for (const k in value) out[k] = this._resolveTemplates(value[k], ctx);
+      for (const k of Object.keys(value)) out[k] = this._resolveTemplates(value[k], ctx);
       return out;
     }
     return value;
   }
 
-  // --- Per-element `styles:` override builder (original button-card syntax) ---
+  // =========================================================================
+  // Style / Escape Helpers
+  // =========================================================================
+
+  static _esc(s) {
+    return String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   _buildStyleAttr(entries) {
     if (!Array.isArray(entries)) return '';
     const parts = [];
     for (const entry of entries) {
       if (!entry || typeof entry !== 'object') continue;
-      for (const k in entry) {
-        const val = entry[k];
+      for (const [k, val] of Object.entries(entry)) {
         if (val === null || val === undefined || val === '') continue;
         parts.push(`${k}:${val}`);
       }
@@ -198,14 +281,33 @@ class DPCustomButtonCard extends HTMLElement {
     return parts.length ? parts.join(';') + ';' : '';
   }
 
+  // =========================================================================
+  // Render Pipeline
+  // =========================================================================
+
   render(entity, states, hass) {
     const rawConfig = this._config;
-    const ctx = { entity, states, hass, variables: rawConfig.variables, user: hass && hass.user, config: rawConfig };
+    const ctx = {
+      entity,
+      states,
+      hass,
+      variables: rawConfig.variables,
+      user: hass && hass.user,
+      config: rawConfig
+    };
     const config = this._resolveTemplates(rawConfig, ctx);
+
+    // Store resolved config for use in action handlers (templates in tap_action etc.)
+    this._resolvedConfig = config;
+
     const lockEnabled = !!(config.lock && config.lock.enabled);
     const vars = config.variables || {};
     const styles = config.styles || {};
     const extraStyles = (typeof config.extra_styles === 'string') ? config.extra_styles : '';
+    if (extraStyles) {
+      console.warn('DP Custom Button Card: extra_styles is raw CSS and may allow data exfiltration via background-image URLs. Use with caution.');
+    }
+
     const styleCard = this._buildStyleAttr(styles.card);
     const styleIcon = this._buildStyleAttr(styles.icon);
     const styleImgCell = this._buildStyleAttr(styles.img_cell);
@@ -214,6 +316,7 @@ class DPCustomButtonCard extends HTMLElement {
     const styleState = this._buildStyleAttr(styles.state);
     const styleLabel = this._buildStyleAttr(styles.label);
     const styleBadge = this._buildStyleAttr(styles.badge);
+
     const stateStr = entity ? entity.state : '';
     const active = entity && ['on', 'open', 'playing'].includes(stateStr);
 
@@ -228,38 +331,80 @@ class DPCustomButtonCard extends HTMLElement {
       fallbackList = [entity.entity_id];
     }
     for (let i = 0; i < fallbackList.length; i++) {
-      let st = states[fallbackList[i]];
+      const st = states[fallbackList[i]];
       if (st && st.state === 'on') {
         targetAttrs = st.attributes || {};
         break;
       }
     }
 
-    // --- Determine Image Source (Manual vs Home Assistant Entity Picture Layouts) ---
+    // --- Determine Image Source ---
     const wantPicture = (config.show_entity_picture === undefined) ? true : !!config.show_entity_picture;
     const resolvedPicture = wantPicture
       ? (config.entity_picture || vars.picture || targetAttrs.entity_picture || null)
       : null;
 
-    // --- Determine Icon ---
-    let icon = 'mdi:lightbulb';
-    if (config.card_type === 'weather') {
-      icon = this._getWeatherIcon(entity, states, vars);
-    } else if (config.icon) {
-      icon = config.icon;
-    } else {
-      if (vars.icon_name) icon = vars.icon_name;
-      else if (vars.icon_on || vars.icon_off) {
-        const isActive = ['on', 'open', 'playing', 'heating', 'cooling'].includes(stateStr);
-        if (isActive && vars.icon_on) icon = vars.icon_on;
-        else if (!isActive && vars.icon_off) icon = vars.icon_off;
-      } else if (targetAttrs.icon) {
-        icon = targetAttrs.icon;
-      }
-    }
+    // --- Compute derived values via sub-methods ---
+    const icon = this._computeIcon(config, entity, targetAttrs, vars, states);
+    const iconColor = this._computeIconColor(config, targetAttrs, vars, stateStr, active);
+    const subtitleText = this._computeSubtitle(config, entity, targetAttrs, vars, stateStr);
+    const { cardBackground, cardBorder } = this._computeCardBackground(config, targetAttrs, vars, stateStr);
 
-    // --- Determine Icon Color ---
+    // --- Box Shadow ---
+    const boxShadow = active
+      ? '12px 12px 24px rgba(0,0,0,0.35), -12px -12px 24px rgba(255,255,255,0.08), inset 0 1px 0 rgba(255,255,255,0.4), inset 0 -8px 16px rgba(255,255,255,0.06)'
+      : '8px 8px 16px rgba(0,0,0,0.28), -8px -8px 16px rgba(255,255,255,0.06), inset 0 -6px 12px rgba(0,0,0,0.12), inset 0 1px 0 rgba(255,255,255,0.35)';
+
+    // --- Glow / Underglow / Rain ---
+    const underGlowStyle = this._computeUnderGlow(targetAttrs, vars, config, active);
+    const glowStyle = this._computeGlow(entity, targetAttrs, vars, config, stateStr);
+    const weatherRainMarkup = (config.card_type === 'weather') ? this._getWeatherRain(vars, states) : '';
+
+    // --- Flex alignment ---
+    let flexAlignment = 'center';
+    if (vars.icon_align === 'left') flexAlignment = 'flex-start';
+    if (vars.icon_align === 'right') flexAlignment = 'flex-end';
+
+    // --- Compose layout HTML ---
+    const gridLayout = (config.card_type === 'climate')
+      ? this._buildClimateLayout({ config, vars, styles, icon, targetAttrs, states, subtitleText,
+          styleImgCell, styleIcon, styleBadge, styleName, styleLabel })
+      : this._buildStandardLayout({ config, vars, icon, resolvedPicture, subtitleText, entity,
+          styleImgCell, styleIcon, styleEntityPicture, styleBadge, styleName, styleState, styleLabel });
+
+    // --- Build stylesheet ---
+    const stylesheet = this._buildStylesheet({
+      config, vars, iconColor, active, cardBackground, cardBorder, boxShadow,
+      underGlowStyle, glowStyle, extraStyles, lockEnabled, flexAlignment, weatherRainMarkup
+    });
+
+    // --- Mount ---
+    this._mountHTML(stylesheet, gridLayout, { config, vars, lockEnabled, styleCard, weatherRainMarkup });
+  }
+
+  _computeIcon(config, entity, targetAttrs, vars, states) {
+    if (config.card_type === 'weather') {
+      return this._getWeatherIcon(entity, states, vars);
+    }
+    if (config.icon) return config.icon;
+
+    let icon = 'mdi:lightbulb';
+    const stateStr = entity ? entity.state : '';
+    if (vars.icon_name) {
+      icon = vars.icon_name;
+    } else if (vars.icon_on || vars.icon_off) {
+      const isActive = ['on', 'open', 'playing', 'heating', 'cooling'].includes(stateStr);
+      if (isActive && vars.icon_on) icon = vars.icon_on;
+      else if (!isActive && vars.icon_off) icon = vars.icon_off;
+    } else if (targetAttrs.icon) {
+      icon = targetAttrs.icon;
+    }
+    return icon;
+  }
+
+  _computeIconColor(config, targetAttrs, vars, stateStr, active) {
     let iconColor = 'var(--secondary-text-color)';
+
     if (config.card_type === 'climate') {
       const hvacAction = String(targetAttrs.hvac_action || '').toLowerCase();
       const hvacMode = String(targetAttrs.hvac_mode || stateStr || '').toLowerCase();
@@ -273,31 +418,30 @@ class DPCustomButtonCard extends HTMLElement {
       if (vars.icon_color_matches_light === false) {
         iconColor = 'inherit';
       } else {
-        iconColor = this._computeActiveColor(targetAttrs, vars, config);
+        iconColor = this._computeActiveColor(targetAttrs, vars, this._resolvedConfig || this._config);
       }
     }
+    return iconColor;
+  }
 
-    // --- Subtitle / Label Logic ---
+  _computeSubtitle(config, entity, targetAttrs, vars, stateStr) {
+    if (config.card_type === 'climate') return ''; // handled structurally in climate layout
+
     let subtitleText = '';
-    if (config.card_type === 'climate') {
-      // Logic for footers/subtitles handled structurally
-    } else {
-      if (vars.subtitle) subtitleText = vars.subtitle;
-      else if (entity) {
-        if (targetAttrs.brightness != null) {
-          subtitleText = `${Math.round(targetAttrs.brightness / 2.54)}%`;
-        } else {
-          subtitleText = stateStr === 'on' ? 'On' : stateStr === 'off' ? 'Off' : stateStr.charAt(0).toUpperCase() + stateStr.slice(1);
-        }
+    if (vars.subtitle) {
+      subtitleText = vars.subtitle;
+    } else if (entity) {
+      if (targetAttrs.brightness != null) {
+        subtitleText = `${Math.round(targetAttrs.brightness / 2.54)}%`;
+      } else {
+        subtitleText = stateStr === 'on' ? 'On' : stateStr === 'off' ? 'Off'
+          : stateStr.charAt(0).toUpperCase() + stateStr.slice(1);
       }
     }
+    return subtitleText;
+  }
 
-    // --- Box Shadow Calculation ---
-    const boxShadow = active
-      ? '12px 12px 24px rgba(0,0,0,0.35), -12px -12px 24px rgba(255,255,255,0.08), inset 0 1px 0 rgba(255,255,255,0.4), inset 0 -8px 16px rgba(255,255,255,0.06)'
-      : '8px 8px 16px rgba(0,0,0,0.28), -8px -8px 16px rgba(255,255,255,0.06), inset 0 -6px 12px rgba(0,0,0,0.12), inset 0 1px 0 rgba(255,255,255,0.35)';
-
-    // --- Gradients and Borders based on Variant State ---
+  _computeCardBackground(config, targetAttrs, vars, stateStr) {
     let cardBackground = 'var(--ha-card-background, var(--card-background-color))';
     let cardBorder = '1px solid rgba(255,255,255,0.06)';
 
@@ -325,291 +469,286 @@ class DPCustomButtonCard extends HTMLElement {
       cardBorder = `1px solid ${vars.accent}66`;
     }
 
-    // --- Core Dynamic Layers (Glows & Special Effects) ---
-    const underGlowStyle = this._computeUnderGlow(targetAttrs, vars, config, active);
-    const glowStyle = this._computeGlow(entity, targetAttrs, vars, config, stateStr);
-    const weatherRainMarkup = (config.card_type === 'weather') ? this._getWeatherRain(vars, states) : '';
+    return { cardBackground, cardBorder };
+  }
 
-    // --- CSS Position Translation ---
-    let flexAlignment = 'center';
-    if (vars.icon_align === 'left') flexAlignment = 'flex-start';
-    if (vars.icon_align === 'right') flexAlignment = 'flex-end';
+  _buildStandardLayout({ config, vars, icon, resolvedPicture, subtitleText, entity,
+    styleImgCell, styleIcon, styleEntityPicture, styleBadge, styleName, styleState, styleLabel }) {
+    const esc = DPCustomButtonCard._esc;
+    const stateHidden = (config.show_state === false) ? 'display:none;' : '';
+    const labelHidden = (config.show_label === false || !config.label) ? 'display:none;' : '';
+    const name = config.name || (entity ? entity.attributes.friendly_name : 'Button');
 
-    // --- Compose HTML Grid layouts ---
-    let gridLayout = '';
-    if (config.card_type === 'climate') {
-      let curTemp = targetAttrs.current_temperature || '--';
-      if (vars.ambient_sensor && states[vars.ambient_sensor]) {
-        curTemp = states[vars.ambient_sensor].state;
-      }
-      let setpointMarkup = '';
-      if (vars.show_setpoint && targetAttrs.temperature != null) {
-        setpointMarkup = `<span class="setpoint">· Target ${targetAttrs.temperature}°</span>`;
-      }
-      let subMarkup = '';
-      if (vars.show_humidity && targetAttrs.current_humidity != null) {
-        subMarkup = `RH ${targetAttrs.current_humidity}%`;
-      } else if (vars.show_mode) {
-        subMarkup = stateStr.toUpperCase();
-      }
-
-      const labelHiddenClimate = (config.show_label === false || !config.label) ? 'display:none;' : '';
-      gridLayout = `
-        <div class="grid-container climate">
-          <div class="icon-area" style="${styleImgCell}"><ha-icon icon="${icon}" style="${styleIcon}"></ha-icon></div>
-          <div class="badge-area" style="${styleBadge}">${vars.badge ? `<span>${vars.badge}</span>` : ''}</div>
-          <div class="name-area" style="${styleName}">${config.name || targetAttrs.friendly_name || 'Climate'}</div>
-          <div class="temp-area">${curTemp}°</div>
-          <div class="footer-area">${setpointMarkup} <span class="sub-footer">${subMarkup}</span></div>
-          <div class="label-area" style="${labelHiddenClimate}${styleLabel}">${config.label || ''}</div>
+    return `
+      <div class="grid-container standard">
+        <div class="icon-area" style="${styleImgCell}">
+          ${resolvedPicture
+            ? `<img src="${esc(resolvedPicture)}" class="entity-img" style="${styleEntityPicture}" alt=""/>`
+            : `<ha-icon icon="${esc(icon)}" style="${styleIcon}"></ha-icon>`}
         </div>
-      `;
-    } else {
-      const stateHidden = (config.show_state === false) ? 'display:none;' : '';
-      const labelHidden = (config.show_label === false || !config.label) ? 'display:none;' : '';
-      gridLayout = `
-        <div class="grid-container standard">
-          <div class="icon-area" style="${styleImgCell}">
-            ${resolvedPicture ? `<img src="${resolvedPicture}" class="entity-img" style="${styleEntityPicture}"/>` : `<ha-icon icon="${icon}" style="${styleIcon}"></ha-icon>`}
-          </div>
-          <div class="badge-area" style="${styleBadge}">${vars.badge ? `<span>${vars.badge}</span>` : ''}</div>
-          <div class="name-area" style="${styleName}">${config.name || (entity ? entity.attributes.friendly_name : 'Button')}</div>
-          <div class="state-area" style="${stateHidden}${styleState}">${subtitleText}</div>
-          <div class="label-area" style="${labelHidden}${styleLabel}">${config.label || ''}</div>
-          <div class="indicator-area" style="${vars.show_state_dot ? '' : 'display:none;'}"></div>
-        </div>
-      `;
+        <div class="badge-area" style="${styleBadge}">${vars.badge ? `<span>${esc(vars.badge)}</span>` : ''}</div>
+        <div class="name-area" style="${styleName}">${esc(name)}</div>
+        <div class="state-area" style="${stateHidden}${styleState}">${esc(subtitleText)}</div>
+        <div class="label-area" style="${labelHidden}${styleLabel}">${esc(config.label || '')}</div>
+        <div class="indicator-area" style="${vars.show_state_dot ? '' : 'display:none;'}"></div>
+      </div>`;
+  }
+
+  _buildClimateLayout({ config, vars, icon, targetAttrs, states,
+    styleImgCell, styleIcon, styleBadge, styleName, styleLabel }) {
+    const esc = DPCustomButtonCard._esc;
+
+    let curTemp = targetAttrs.current_temperature || '--';
+    if (vars.ambient_sensor && states[vars.ambient_sensor]) {
+      curTemp = states[vars.ambient_sensor].state;
     }
 
-    // --- Final Shadow DOM Write ---
-    this.shadowRoot.innerHTML = `
-      <style>
-        :host {
-          display: block;
-          width: 100%;
-          aspect-ratio: ${config.aspect_ratio};
-        }
-        ha-card {
-          position: relative;
-          width: 100%;
-          height: 100%;
-          padding: 10px;
-          border-radius: 22px;
-          border: ${cardBorder};
-          background: ${cardBackground};
-          box-shadow: ${boxShadow};
-          transition: box-shadow 0.25s ease, transform 0.08s ease;
-          overflow: hidden;
-          box-sizing: border-box;
-          cursor: pointer;
-          user-select: none;
-        }
-        ha-card:active {
-          transform: scale(0.97);
-        }
-        .grid-container {
-          display: grid;
-          width: 100%;
-          height: 100%;
-          box-sizing: border-box;
-        }
-        .grid-container.standard {
-          grid-template-areas: "i badge" "n n" "s s" "label label";
-          grid-template-columns: 1fr auto;
-          grid-template-rows: auto auto auto 1fr;
-        }
-        .grid-container.climate {
-          grid-template-areas: "i badge" "n n" "temp temp" "footer footer" "label label";
-          grid-template-columns: 1fr auto;
-          grid-template-rows: auto auto auto auto auto;
-        }
-        .label-area {
-          grid-area: label; justify-self: center; text-align: center; margin-top: 2px;
-          font-size: ${vars.label_font_css}; opacity: 0.85; color: var(--secondary-text-color); z-index: 2;
-        }
-        .icon-area { 
-          grid-area: i; 
-          position: relative; 
-          z-index: 3; 
-          display: flex; 
-          justify-content: ${flexAlignment}; 
-          align-items: center;
-        }
-        .entity-img {
-          width: ${config.size};
-          height: ${config.size};
-          border-radius: 8px;
-          object-fit: cover;
-        }
-        ha-icon {
-          --mdc-icon-size: ${config.card_type === 'climate' ? vars.icon_size_css : config.size};
-          color: ${iconColor};
-          filter: ${active ? 'drop-shadow(0 6px 10px rgba(0,0,0,0.35))' : 'none'};
-        }
-        .badge-area {
-          grid-area: badge; align-self: start; justify-self: end;
-          background: ${vars.badge ? 'var(--accent-color)' : 'transparent'};
-          color: var(--text-primary-color, white); border-radius: 999px;
-          min-width: 22px; height: 22px; line-height: 22px; text-align: center;
-          font-size: 0.75em; box-shadow: 0 2px 6px rgba(0,0,0,0.35); padding: 0 6px;
-          display: ${vars.badge ? 'block' : 'none'}; z-index: 4;
-        }
-        .name-area {
-          grid-area: n; margin-top: 8px; font-weight: 400; justify-self: center; text-align: center;
-          color: var(--primary-text-color); z-index: 2;
-          font-size: ${vars.name_font_css};
-        }
-        .state-area { 
-          grid-area: s; justify-self: center; text-align: center; margin-top: 2px; 
-          font-size: ${vars.state_font_css}; 
-          opacity: 0.85; color: var(--secondary-text-color); z-index: 2; 
-        }
-        .temp-area { grid-area: temp; font-size: ${vars.temp_font_css}; line-height: 1; font-weight: 700; letter-spacing: -0.5px; color: var(--primary-text-color); align-self: center; justify-self: center; z-index: 3; }
-        .footer-area { grid-area: footer; font-size: ${vars.set_font_css}; opacity: 0.9; color: var(--secondary-text-color); justify-self: center; text-align: center; z-index: 3; }
-        .sub-footer { font-size: ${vars.sub_font_css}; block; }
-        .indicator-area {
-          position: absolute; right: 10px; bottom: 10px; width: 4px; height: 4px; border-radius: 50%;
-          box-shadow: 0 0 0 2px var(--ha-card-background, var(--card-background-color));
-          background: ${active ? '#2ecc71' : '#ff4d4d'}; z-index: 5;
-        }
-        
-        /* Layer Styling */
-        .layer { position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: 0; }
-        .gloss-layer {
-          mix-blend-mode: screen; display: ${vars.show_gloss ? 'block' : 'none'};
-          background: linear-gradient(180deg, rgba(255,255,255,${vars.gloss_top_opacity ?? 0.18}) 0%, rgba(255,255,255,${vars.gloss_mid_opacity ?? 0.06}) ${vars.gloss_mid_stop ?? 25}%, transparent ${vars.gloss_break_stop ?? 46}%);
-        }
-        .underglow-layer {
-          background: ${underGlowStyle.bg}; opacity: ${underGlowStyle.opacity}; transition: opacity 0.25s ease;
-        }
-        .glow-layer {
-          background: ${glowStyle.bg}; opacity: ${glowStyle.opacity}; transition: opacity 0.25s ease;
-        }
+    let setpointMarkup = '';
+    if (vars.show_setpoint && targetAttrs.temperature != null) {
+      setpointMarkup = `<span class="setpoint">\u00b7 Target ${esc(targetAttrs.temperature)}\u00b0</span>`;
+    }
 
-        /* Rain Animation Overlay Engine */
-        .rb-rain { position: absolute; inset: 0; border-radius: inherit; pointer-events: none; overflow: hidden; z-index: 0; }
+    let subMarkup = '';
+    if (vars.show_humidity && targetAttrs.current_humidity != null) {
+      subMarkup = `RH ${esc(targetAttrs.current_humidity)}%`;
+    } else if (vars.show_mode) {
+      subMarkup = esc(String(targetAttrs.hvac_mode || '').toUpperCase());
+    }
+
+    const name = config.name || targetAttrs.friendly_name || 'Climate';
+    const labelHiddenClimate = (config.show_label === false || !config.label) ? 'display:none;' : '';
+
+    return `
+      <div class="grid-container climate">
+        <div class="icon-area" style="${styleImgCell}"><ha-icon icon="${esc(icon)}" style="${styleIcon}"></ha-icon></div>
+        <div class="badge-area" style="${styleBadge}">${vars.badge ? `<span>${esc(vars.badge)}</span>` : ''}</div>
+        <div class="name-area" style="${styleName}">${esc(name)}</div>
+        <div class="temp-area">${esc(curTemp)}\u00b0</div>
+        <div class="footer-area">${setpointMarkup} <span class="sub-footer">${subMarkup}</span></div>
+        <div class="label-area" style="${labelHiddenClimate}${styleLabel}">${esc(config.label || '')}</div>
+      </div>`;
+  }
+
+  _buildStylesheet({ config, vars, iconColor, active, cardBackground, cardBorder, boxShadow,
+    underGlowStyle, glowStyle, extraStyles, lockEnabled, flexAlignment }) {
+    const esc = DPCustomButtonCard._esc;
+    const rainColor = esc(vars.weather_rain_color || '#4fc3f7');
+
+    return `
+      :host {
+        display: block;
+        width: 100%;
+        aspect-ratio: ${config.aspect_ratio};
+      }
+      ha-card {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        padding: 10px;
+        border-radius: 22px;
+        border: ${cardBorder};
+        background: ${cardBackground};
+        box-shadow: ${boxShadow};
+        transition: box-shadow 0.25s ease, transform 0.08s ease;
+        overflow: hidden;
+        box-sizing: border-box;
+        cursor: pointer;
+        user-select: none;
+      }
+      ha-card:active {
+        transform: scale(0.97);
+      }
+      .grid-container {
+        display: grid;
+        width: 100%;
+        height: 100%;
+        box-sizing: border-box;
+      }
+      .grid-container.standard {
+        grid-template-areas: "i badge" "n n" "s s" "label label";
+        grid-template-columns: 1fr auto;
+        grid-template-rows: auto auto auto 1fr;
+      }
+      .grid-container.climate {
+        grid-template-areas: "i badge" "n n" "temp temp" "footer footer" "label label";
+        grid-template-columns: 1fr auto;
+        grid-template-rows: auto auto auto auto auto;
+      }
+      .label-area {
+        grid-area: label; justify-self: center; text-align: center; margin-top: 2px;
+        font-size: ${vars.label_font_css}; opacity: 0.85; color: var(--secondary-text-color); z-index: 2;
+      }
+      .icon-area {
+        grid-area: i;
+        position: relative;
+        z-index: 3;
+        display: flex;
+        justify-content: ${flexAlignment};
+        align-items: center;
+      }
+      .entity-img {
+        width: ${config.size};
+        height: ${config.size};
+        border-radius: 8px;
+        object-fit: cover;
+      }
+      ha-icon {
+        --mdc-icon-size: ${config.card_type === 'climate' ? vars.icon_size_css : config.size};
+        color: ${iconColor};
+        filter: ${active ? 'drop-shadow(0 6px 10px rgba(0,0,0,0.35))' : 'none'};
+      }
+      .badge-area {
+        grid-area: badge; align-self: start; justify-self: end;
+        background: ${vars.badge ? 'var(--accent-color)' : 'transparent'};
+        color: var(--text-primary-color, white); border-radius: 999px;
+        min-width: 22px; height: 22px; line-height: 22px; text-align: center;
+        font-size: 0.75em; box-shadow: 0 2px 6px rgba(0,0,0,0.35); padding: 0 6px;
+        display: ${vars.badge ? 'block' : 'none'}; z-index: 4;
+      }
+      .name-area {
+        grid-area: n; margin-top: 8px; font-weight: 400; justify-self: center; text-align: center;
+        color: var(--primary-text-color); z-index: 2;
+        font-size: ${vars.name_font_css};
+      }
+      .state-area {
+        grid-area: s; justify-self: center; text-align: center; margin-top: 2px;
+        font-size: ${vars.state_font_css};
+        opacity: 0.85; color: var(--secondary-text-color); z-index: 2;
+      }
+      .temp-area {
+        grid-area: temp; font-size: ${vars.temp_font_css}; line-height: 1; font-weight: 700;
+        letter-spacing: -0.5px; color: var(--primary-text-color); align-self: center;
+        justify-self: center; z-index: 3;
+      }
+      .footer-area {
+        grid-area: footer; font-size: ${vars.set_font_css}; opacity: 0.9;
+        color: var(--secondary-text-color); justify-self: center; text-align: center; z-index: 3;
+      }
+      .sub-footer { font-size: ${vars.sub_font_css}; display: block; }
+      .indicator-area {
+        position: absolute; right: 10px; bottom: 10px; width: 4px; height: 4px; border-radius: 50%;
+        box-shadow: 0 0 0 2px var(--ha-card-background, var(--card-background-color));
+        background: ${active ? '#2ecc71' : '#ff4d4d'}; z-index: 5;
+      }
+
+      /* Layer Styling */
+      .layer { position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: 0; }
+      .gloss-layer {
+        mix-blend-mode: screen; display: ${vars.show_gloss ? 'block' : 'none'};
+        background: linear-gradient(180deg, rgba(255,255,255,${vars.gloss_top_opacity ?? 0.18}) 0%, rgba(255,255,255,${vars.gloss_mid_opacity ?? 0.06}) ${vars.gloss_mid_stop ?? 25}%, transparent ${vars.gloss_break_stop ?? 46}%);
+      }
+      .underglow-layer {
+        background: ${underGlowStyle.bg}; opacity: ${underGlowStyle.opacity}; transition: opacity 0.25s ease;
+      }
+      .glow-layer {
+        background: ${glowStyle.bg}; opacity: ${glowStyle.opacity}; transition: opacity 0.25s ease;
+      }
+
+      /* Rain Animation Overlay Engine */
+      .rb-rain { position: absolute; inset: 0; border-radius: inherit; pointer-events: none; overflow: hidden; z-index: 0; }
+      .rb-puddle {
+        position: absolute; left: 0; right: 0; bottom: 0; height: var(--puddle-h, 12%); filter: blur(.6px); z-index: 0;
+        background:
+          radial-gradient(60% 140% at 50% 130%, rgba(${this._hexToRgb(rainColor)}, 0.6) 0%, transparent 75%),
+          linear-gradient(to top, rgba(${this._hexToRgb(rainColor)}, 0.35) 0%, transparent 100%);
+      }
+      @supports (background: color-mix(in srgb, red 50%, transparent)) {
         .rb-puddle {
-          position: absolute; left: 0; right: 0; bottom: 0; height: var(--puddle-h, 12%); filter: blur(.6px); z-index: 0;
-          background: radial-gradient(60% 140% at 50% 130%, color-mix(in srgb, var(--rb-rain-color, ${vars.weather_rain_color}) 60%, transparent) 0%, transparent 75%), linear-gradient(to top, color-mix(in srgb, var(--rb-rain-color, ${vars.weather_rain_color}) 35%, transparent) 0%, transparent 100%);
+          background:
+            radial-gradient(60% 140% at 50% 130%, color-mix(in srgb, var(--rb-rain-color, ${rainColor}) 60%, transparent) 0%, transparent 75%),
+            linear-gradient(to top, color-mix(in srgb, var(--rb-rain-color, ${rainColor}) 35%, transparent) 0%, transparent 100%);
         }
-        .rb-drop {
-          position: absolute; left: var(--x); top: -12%; width: 2px; --drop-h: 12%; height: var(--drop-h); border-radius: 2px; background: var(--rb-rain-color, ${vars.weather_rain_color}); opacity: .9; z-index: 2;
-          animation: rb-fall-top var(--dur, 1.1s) linear var(--delay, 0s) infinite;
-        }
+      }
+      .rb-drop {
+        position: absolute; left: var(--x); top: -12%; width: 2px; --drop-h: 12%; height: var(--drop-h);
+        border-radius: 2px; background: var(--rb-rain-color, ${rainColor}); opacity: .9; z-index: 2;
+        animation: rb-fall-top var(--dur, 1.1s) linear var(--delay, 0s) infinite;
+      }
+      .rb-ripple {
+        position: absolute; top: calc(100% - var(--puddle-h, 12%)); left: var(--x);
+        transform: translate(-50%, 0); width: 0; height: 0; border-radius: 999px; opacity: 0;
+        mix-blend-mode: screen; z-index: 3;
+        border: 2px solid rgba(${this._hexToRgb(rainColor)}, 0.7);
+        filter: drop-shadow(0 0 2px rgba(${this._hexToRgb(rainColor)}, 0.6));
+        animation: rb-ring var(--dur, 1.1s) ease-out var(--delay, 0s) infinite;
+      }
+      @supports (border-color: color-mix(in srgb, red 50%, transparent)) {
         .rb-ripple {
-          position: absolute; top: calc(100% - var(--puddle-h, 12%)); left: var(--x); transform: translate(-50%, 0); width: 0; height: 0; border-radius: 999px; opacity: 0; mix-blend-mode: screen; z-index: 3;
-          border: 2px solid color-mix(in srgb, var(--rb-rain-color, ${vars.weather_rain_color}) 70%, transparent);
-          filter: drop-shadow(0 0 2px color-mix(in srgb, var(--rb-rain-color, ${vars.weather_rain_color}) 60%, transparent));
-          animation: rb-ring var(--dur, 1.1s) ease-out var(--delay, 0s) infinite;
+          border-color: color-mix(in srgb, var(--rb-rain-color, ${rainColor}) 70%, transparent);
+          filter: drop-shadow(0 0 2px color-mix(in srgb, var(--rb-rain-color, ${rainColor}) 60%, transparent));
         }
-        @keyframes rb-fall-top {
-          0%   { top: -12%; opacity: .5; }
-          85%  { opacity: .95; }
-          100% { top: calc(100% - var(--puddle-h, 12%) - var(--drop-h, 12%)); }
-        }
-        @keyframes rb-ring {
-          0%   { opacity: .35; width: 8px; height: 4px; }
-          70%  { opacity: .20; }
-          100% { opacity: 0; width: 28px; height: 12px; }
-        }
+      }
+      @keyframes rb-fall-top {
+        0%   { top: -12%; opacity: .5; }
+        85%  { opacity: .95; }
+        100% { top: calc(100% - var(--puddle-h, 12%) - var(--drop-h, 12%)); }
+      }
+      @keyframes rb-ring {
+        0%   { opacity: .35; width: 8px; height: 4px; }
+        70%  { opacity: .20; }
+        100% { opacity: 0; width: 28px; height: 12px; }
+      }
 
-        /* User-supplied extra_styles (raw CSS) */
-        ${extraStyles}
+      /* User-supplied extra_styles (raw CSS) */
+      ${extraStyles}
 
-        /* Lock / double-tap-to-unlock overlay */
-        @keyframes dp-locked-shake {
-          0%, 100% { transform: translateX(0); }
-          20% { transform: translateX(-4px); }
-          40% { transform: translateX(4px); }
-          60% { transform: translateX(-3px); }
-          80% { transform: translateX(3px); }
-        }
-        @keyframes dp-armed-pulse {
-          0%, 100% { box-shadow: 0 0 0 0 rgba(255,179,0,0.55); }
-          50% { box-shadow: 0 0 0 6px rgba(255,179,0,0); }
-        }
-        ha-card.locked-shake { animation: dp-locked-shake 0.3s ease; }
-        ha-card.is-locked { filter: grayscale(0.5); opacity: 0.85; }
-        ha-card.is-armed { animation: dp-armed-pulse 1.1s ease-in-out infinite; }
-        .lock-badge {
-          position: absolute; top: 8px; left: 8px; z-index: 6;
-          width: 20px; height: 20px; display: flex; align-items: center; justify-content: center;
-          border-radius: 50%; background: rgba(0,0,0,0.4);
-          color: ${lockEnabled ? (this._locked ? 'var(--warning-color, #ffb300)' : 'var(--success-color, #4caf50)') : 'inherit'};
-        }
-        .lock-badge ha-icon { --mdc-icon-size: 13px; }
-      </style>
+      /* Lock / double-tap-to-unlock overlay */
+      @keyframes dp-locked-shake {
+        0%, 100% { transform: translateX(0); }
+        20% { transform: translateX(-4px); }
+        40% { transform: translateX(4px); }
+        60% { transform: translateX(-3px); }
+        80% { transform: translateX(3px); }
+      }
+      @keyframes dp-armed-pulse {
+        0%, 100% { box-shadow: 0 0 0 0 rgba(255,179,0,0.55); }
+        50% { box-shadow: 0 0 0 6px rgba(255,179,0,0); }
+      }
+      ha-card.locked-shake { animation: dp-locked-shake 0.3s ease; }
+      ha-card.is-locked { filter: grayscale(0.5); opacity: 0.85; }
+      ha-card.is-armed { animation: dp-armed-pulse 1.1s ease-in-out infinite; }
+      .lock-badge {
+        position: absolute; top: 8px; left: 8px; z-index: 6;
+        width: 20px; height: 20px; display: flex; align-items: center; justify-content: center;
+        border-radius: 50%; background: rgba(0,0,0,0.4);
+        color: ${lockEnabled ? (this._locked ? 'var(--warning-color, #ffb300)' : 'var(--success-color, #4caf50)') : 'inherit'};
+      }
+      .lock-badge ha-icon { --mdc-icon-size: 13px; }`;
+  }
 
-      <ha-card id="button-surface" class="${lockEnabled && this._locked ? 'is-locked' : ''} ${lockEnabled && !this._locked ? 'is-armed' : ''}" style="--rb-rain-color: ${vars.weather_rain_color};${styleCard}">
+  _mountHTML(stylesheet, gridLayout, { config, vars, lockEnabled, styleCard, weatherRainMarkup }) {
+    const esc = DPCustomButtonCard._esc;
+    const name = config.name || (this._lastEntity ? this._lastEntity.attributes.friendly_name : 'Button');
+    const cardClass = [
+      lockEnabled && this._locked ? 'is-locked' : '',
+      lockEnabled && !this._locked ? 'is-armed' : ''
+    ].filter(Boolean).join(' ');
+
+    this.shadowRoot.innerHTML = `
+      <style>${stylesheet}</style>
+      <ha-card id="button-surface" class="${cardClass}"
+        role="button" tabindex="0" aria-label="${esc(name)}"
+        style="--rb-rain-color: ${esc(vars.weather_rain_color || '#4fc3f7')};${styleCard}">
         <div class="layer gloss-layer"></div>
         <div class="layer underglow-layer"></div>
         <div class="layer glow-layer" style="${config.card_type === 'weather' && vars.weather_disable_base_glow ? 'display:none;opacity:0;' : ''}"></div>
         ${weatherRainMarkup}
         ${gridLayout}
-        ${lockEnabled ? `<div class="lock-badge"><ha-icon icon="${this._locked ? 'mdi:lock' : 'mdi:lock-open-variant'}"></ha-icon></div>` : ''}
-      </ha-card>
-    `;
-
-    // Click triggers
-    this.shadowRoot.getElementById('button-surface').addEventListener('click', (e) => this._handleTap());
-    this.shadowRoot.getElementById('button-surface').addEventListener('contextmenu', (e) => {
-      e.preventDefault();
-      this._handleAction('hold');
-    });
+        ${lockEnabled ? `<div class="lock-badge" aria-hidden="true"><ha-icon icon="${this._locked ? 'mdi:lock' : 'mdi:lock-open-variant'}"></ha-icon></div>` : ''}
+      </ha-card>`;
   }
 
-  // --- Lock / double-tap-to-unlock gesture handling ---
-  _handleTap() {
-    const lockCfg = this._config.lock;
-    if (!lockCfg || !lockCfg.enabled) {
-      this._handleAction('tap');
-      return;
-    }
+  // =========================================================================
+  // Color Calculators
+  // =========================================================================
 
-    const now = Date.now();
-    const isDoubleTap = !!this._lastTapTime && (now - this._lastTapTime < 350);
-    this._lastTapTime = isDoubleTap ? 0 : now;
-
-    if (this._locked) {
-      if (isDoubleTap) {
-        this._locked = false;
-        clearTimeout(this._unlockTimeout);
-        const duration = Number(lockCfg.duration ?? 5);
-        if (duration > 0) {
-          this._unlockTimeout = setTimeout(() => {
-            this._locked = true;
-            this.render(this._lastEntity, this._lastStates, this._hass);
-          }, duration * 1000);
-        }
-        this.render(this._lastEntity, this._lastStates, this._hass);
-      } else {
-        this._playLockedShake();
-      }
-      return;
-    }
-
-    // Unlocked: this tap fires the real action, then immediately re-locks.
-    clearTimeout(this._unlockTimeout);
-    this._locked = true;
-    this._handleAction('tap');
-    this.render(this._lastEntity, this._lastStates, this._hass);
-  }
-
-  _playLockedShake() {
-    const el = this.shadowRoot.getElementById('button-surface');
-    if (!el) return;
-    el.classList.remove('locked-shake');
-    void el.offsetWidth; // restart animation
-    el.classList.add('locked-shake');
-  }
-
-  // --- Dynamic Color Calculators ---
   _computeActiveColor(attrs, vars, config) {
     const eff = (attrs.effect || attrs.movie || attrs.playlist);
     if (eff) {
       const raw = String(eff).toLowerCase().replace(/^\d+\s+/, '');
       const map = config.twinkly_effect_map || {};
-      for (let k in map) { if (raw.indexOf(k) !== -1) return map[k]; }
+      const matched = this._matchTwinklyEffect(raw, map);
+      if (matched) return matched;
     }
     if (Array.isArray(attrs.rgb_color)) {
       return `rgb(${attrs.rgb_color.join(',')})`;
@@ -621,8 +760,7 @@ class DPCustomButtonCard extends HTMLElement {
     }
     if (attrs.color_temp_kelvin != null) {
       const k = Math.max(2000, Math.min(6500, attrs.color_temp_kelvin));
-      const t = (k - 2000) / (6500 - 2000);
-      return `hsl(${Math.round(25 + t * (210 - 25))}, 100%, 56%)`;
+      return DPCustomButtonCard._kelvinToHsl(k);
     }
     return vars.accent || 'var(--accent-color)';
   }
@@ -630,19 +768,23 @@ class DPCustomButtonCard extends HTMLElement {
   _computeUnderGlow(attrs, vars, config, active) {
     const ox = vars.glow_origin_x, oy = vars.glow_origin_y;
     const makeGrad = (col) => `radial-gradient(120% 85% at ${ox}% ${oy}%, ${col}, transparent 80%)`;
-    
+
     const eff = (attrs.effect || attrs.movie || attrs.playlist);
     if (eff) {
       const raw = String(eff).toLowerCase().replace(/^\d+\s+/, '');
       const map = config.twinkly_effect_map || {};
-      for (let k in map) { if (raw.indexOf(k) !== -1) return { bg: makeGrad(String(map[k]) + '33'), opacity: active ? 1 : 0 }; }
+      const matched = this._matchTwinklyEffect(raw, map);
+      if (matched) return { bg: makeGrad(String(matched) + '33'), opacity: active ? 1 : 0 };
     }
-    if (Array.isArray(attrs.rgb_color)) return { bg: makeGrad(`rgba(${attrs.rgb_color.join(',')},0.18)`), opacity: active ? 1 : 0 };
-    if (Array.isArray(attrs.hs_color)) return { bg: makeGrad(`hsla(${Math.round(attrs.hs_color[0] || 0)},${Math.round(attrs.hs_color[1] || 0)}%,55%,0.18)`), opacity: active ? 1 : 0 };
+    if (Array.isArray(attrs.rgb_color)) {
+      return { bg: makeGrad(`rgba(${attrs.rgb_color.join(',')},0.18)`), opacity: active ? 1 : 0 };
+    }
+    if (Array.isArray(attrs.hs_color)) {
+      return { bg: makeGrad(`hsla(${Math.round(attrs.hs_color[0] || 0)},${Math.round(attrs.hs_color[1] || 0)}%,55%,0.18)`), opacity: active ? 1 : 0 };
+    }
     if (attrs.color_temp_kelvin != null) {
       const k = Math.max(2000, Math.min(6500, attrs.color_temp_kelvin));
-      const t = (k - 2000) / (6500 - 2000);
-      return { bg: makeGrad(`hsla(${Math.round(25 + t * (210 - 25))},100%,56%,0.18)`), opacity: active ? 1 : 0 };
+      return { bg: makeGrad(`hsla(${DPCustomButtonCard._kelvinToHsl(k).replace('hsl', 'hsla').replace(')', ',0.18)')}`), opacity: active ? 1 : 0 };
     }
     return { bg: makeGrad(String(vars.accent || 'var(--accent-color)') + '33'), opacity: active ? 1 : 0 };
   }
@@ -659,13 +801,15 @@ class DPCustomButtonCard extends HTMLElement {
       const raw = String(eff).toLowerCase().replace(/^\d+\s+/, '');
       const pals = config.twinkly_effect_palettes || {};
       let pal = null;
-      for (let key in pals) { if (raw.indexOf(key) !== -1) { pal = pals[key]; break; } }
+      for (const key of Object.keys(pals)) {
+        if (raw.includes(key)) { pal = pals[key]; break; }
+      }
       if (Array.isArray(pal) && pal.length) {
         const parts = [];
         for (let j = 0; j < pal.length; j++) {
           let c = String(pal[j]);
           if (c.startsWith('#') && c.length === 7) c += '88';
-          let pct = 12 + Math.round(j * (48 / Math.max(1, pal.length - 1)));
+          const pct = 12 + Math.round(j * (48 / Math.max(1, pal.length - 1)));
           parts.push(`${c} ${pct}%`);
         }
         return { bg: makeGrad(parts.join(', ')), opacity: 1 };
@@ -673,12 +817,15 @@ class DPCustomButtonCard extends HTMLElement {
     }
 
     // Explicit solid targets
-    if (Array.isArray(attrs.rgb_color)) return { bg: makeGrad(`rgba(${attrs.rgb_color.join(',')},0.35)`), opacity: 1 };
-    if (Array.isArray(attrs.hs_color)) return { bg: makeGrad(`hsla(${Math.round(attrs.hs_color[0] || 0)},${Math.round(attrs.hs_color[1] || 0)}%,55%,0.35)`), opacity: 1 };
+    if (Array.isArray(attrs.rgb_color)) {
+      return { bg: makeGrad(`rgba(${attrs.rgb_color.join(',')},0.35)`), opacity: 1 };
+    }
+    if (Array.isArray(attrs.hs_color)) {
+      return { bg: makeGrad(`hsla(${Math.round(attrs.hs_color[0] || 0)},${Math.round(attrs.hs_color[1] || 0)}%,55%,0.35)`), opacity: 1 };
+    }
     if (attrs.color_temp_kelvin != null) {
       const k = Math.max(2000, Math.min(6500, attrs.color_temp_kelvin));
-      const t = (k - 2000) / (6500 - 2000);
-      return { bg: makeGrad(`hsla(${Math.round(25 + t * (210 - 25))},100%,56%,0.35)`), opacity: 1 };
+      return { bg: makeGrad(`hsla(${DPCustomButtonCard._kelvinToHsl(k).replace('hsl', 'hsla').replace(')', ',0.35)')}`), opacity: 1 };
     }
 
     // Fallbacks
@@ -687,7 +834,10 @@ class DPCustomButtonCard extends HTMLElement {
     if (!list.includes(s)) return { bg: 'transparent', opacity: 0 };
 
     const id0 = String(entity?.entity_id || '').toLowerCase();
-    const isLightish = id0.startsWith('light.') || (Array.isArray(attrs.entity_id) && attrs.entity_id.join(',').includes('light.'));
+    const isLightEntity = (eid) => String(eid).split('.')[0] === 'light';
+    const isLightish = id0.startsWith('light.') ||
+      (Array.isArray(attrs.entity_id) && attrs.entity_id.some(isLightEntity));
+
     if (!isLightish && vars.glow_for_non_lights) {
       return { bg: makeGrad(String(vars.glow_non_light_color)), opacity: Number(vars.glow_non_light_opacity) };
     }
@@ -695,37 +845,74 @@ class DPCustomButtonCard extends HTMLElement {
     return { bg: makeGrad(String(vars.accent)), opacity: 1 };
   }
 
-  // --- Rain Generator Overlay Engine ---
-  _getWeatherRain(vars, states) {
-    const checkActive = () => {
-      if (vars.weather_rain_enabled) return true;
-      const id = (vars.weather_rain_entity || '').trim();
-      if (!id || !states[id]) return false;
-      const v = String(states[id].state).toLowerCase();
-      const n = parseFloat(v);
-      if (!isNaN(n)) return n > 0;
-      return ['on', 'wet', 'raining', 'rain', 'true', 'detected'].includes(v);
-    };
+  _matchTwinklyEffect(raw, map) {
+    for (const key of Object.keys(map)) {
+      if (raw.includes(key)) return map[key];
+    }
+    return null;
+  }
 
-    if (!checkActive()) return '';
+  static _kelvinToHsl(kelvin) {
+    const k = Math.max(2000, Math.min(6500, kelvin));
+    const t = (k - 2000) / (6500 - 2000);
+    return `hsl(${Math.round(25 + t * (210 - 25))}, 100%, 56%)`;
+  }
 
+  _hexToRgb(hex) {
+    const h = String(hex).replace('#', '');
+    if (h.length === 3) return `${parseInt(h[0]+h[0],16)},${parseInt(h[1]+h[1],16)},${parseInt(h[2]+h[2],16)}`;
+    if (h.length === 6) return `${parseInt(h.slice(0,2),16)},${parseInt(h.slice(2,4),16)},${parseInt(h.slice(4,6),16)}`;
+    return '79,195,247'; // fallback: #4fc3f7
+  }
+
+  // =========================================================================
+  // Weather
+  // =========================================================================
+
+  _checkRainActive(vars, states) {
+    if (vars.weather_rain_enabled) return true;
+    const id = (vars.weather_rain_entity || '').trim();
+    if (!id || !states[id]) return false;
+    const v = String(states[id].state).toLowerCase();
+    const n = parseFloat(v);
+    if (!isNaN(n)) return n > 0;
+    return ['on', 'wet', 'raining', 'rain', 'true', 'detected'].includes(v);
+  }
+
+  _generateRainDrops(vars) {
     const N = Math.max(4, Math.min(40, Number(vars.weather_rain_drops ?? 16)));
-    const H = Math.max(4, Math.min(25, Number(vars.weather_puddle_height ?? 12)));
     const SPD = Math.max(0.6, Number(vars.weather_rain_speed ?? 1.1));
-
-    const parts = [];
-    parts.push(`<div class="rb-puddle" style="--puddle-h:${H}%"></div>`);
+    const drops = [];
     for (let i = 0; i < N; i++) {
-      const x = Math.round(Math.random() * 96 + 2);
-      const d = (SPD * (0.6 + Math.random() * 0.9)).toFixed(2);
-      const delay = (i * (SPD / N)).toFixed(2);
-      parts.push(`<span class="rb-drop" style="--x:${x}%;--dur:${d}s;--delay:${delay}s;"></span>`);
-      parts.push(`<span class="rb-ripple" style="--x:${x}%;--dur:${d}s;--delay:${delay}s;--puddle-h:${H}%"></span>`);
+      drops.push({
+        x: Math.round(Math.random() * 96 + 2),
+        dur: (SPD * (0.6 + Math.random() * 0.9)).toFixed(2),
+        delay: (i * (SPD / N)).toFixed(2)
+      });
+    }
+    return drops;
+  }
+
+  _getWeatherRain(vars, states) {
+    const active = this._checkRainActive(vars, states);
+    if (!active) {
+      this._rainDrops = null;
+      return '';
+    }
+    // Generate positions once; reuse across re-renders until rain stops
+    if (!this._rainDrops) {
+      this._rainDrops = this._generateRainDrops(vars);
+    }
+
+    const H = Math.max(4, Math.min(25, Number(vars.weather_puddle_height ?? 12)));
+    const parts = [`<div class="rb-puddle" style="--puddle-h:${H}%"></div>`];
+    for (const d of this._rainDrops) {
+      parts.push(`<span class="rb-drop" style="--x:${d.x}%;--dur:${d.dur}s;--delay:${d.delay}s;"></span>`);
+      parts.push(`<span class="rb-ripple" style="--x:${d.x}%;--dur:${d.dur}s;--delay:${d.delay}s;--puddle-h:${H}%"></span>`);
     }
     return `<div class="rb-rain">${parts.join('')}</div>`;
   }
 
-  // --- Day / Night Synonyms Vector Maps ---
   _getWeatherIcon(entity, states, vars) {
     if (vars.weather_icon) return vars.weather_icon;
     const condId = vars.weather_condition_entity || (entity?.entity_id?.startsWith('weather.') ? entity.entity_id : '');
@@ -747,7 +934,9 @@ class DPCustomButtonCard extends HTMLElement {
       'hail': 'mdi:weather-hail', 'tornado': 'mdi:weather-tornado', 'hurricane': 'mdi:weather-hurricane', 'exceptional': 'mdi:alert-circle-outline'
     };
 
-    const map = isNight ? { ...dayMap, 'sunny': 'mdi:weather-night', 'clear': 'mdi:weather-night', 'clear-night': 'mdi:weather-night', 'partlycloudy': 'mdi:weather-night-partly-cloudy', 'partly-cloudy': 'mdi:weather-night-partly-cloudy' } : dayMap;
+    const map = isNight
+      ? { ...dayMap, 'sunny': 'mdi:weather-night', 'clear': 'mdi:weather-night', 'clear-night': 'mdi:weather-night', 'partlycloudy': 'mdi:weather-night-partly-cloudy', 'partly-cloudy': 'mdi:weather-night-partly-cloudy' }
+      : dayMap;
 
     if (!cond && !isNaN(pr) && pr > 0) return pr > 8 ? 'mdi:weather-pouring' : 'mdi:weather-rainy';
     if (map[cond]) return map[cond];
@@ -764,25 +953,67 @@ class DPCustomButtonCard extends HTMLElement {
     return vars.weather_fallback_icon;
   }
 
-  // --- Home Assistant Action Router Dispatcher ---
-  // Executes the action directly rather than dispatching a bubbling
-  // 'hass-action' DOM event: the frontend's own action-handling contract
-  // expects the *gesture* ('tap'/'hold'/'double_tap') as detail.action so
-  // it can look up config[`${gesture}_action`] itself. This card already
-  // resolves tap vs hold locally, so sending the resolved verb instead of
-  // the gesture left nothing able to tell tap and hold apart downstream -
-  // tap ended up running hold_action's config. Executing here removes that
-  // ambiguity entirely.
+  // =========================================================================
+  // Actions
+  // =========================================================================
+
+  _handleTap() {
+    const lockCfg = this._config.lock;
+    if (!lockCfg || !lockCfg.enabled) {
+      this._handleAction('tap');
+      return;
+    }
+
+    const now = Date.now();
+    const isDoubleTap = !!this._lastTapTime && (now - this._lastTapTime < 350);
+    this._lastTapTime = isDoubleTap ? 0 : now;
+
+    if (this._locked) {
+      if (isDoubleTap) {
+        this._locked = false;
+        clearTimeout(this._unlockTimeout);
+        const duration = Number(lockCfg.duration ?? 5);
+        if (duration > 0) {
+          this._unlockTimeout = setTimeout(() => {
+            this._locked = true;
+            this._rendered = false; // force re-render on next hass update
+            this.render(this._lastEntity, this._lastStates, this._hass);
+          }, duration * 1000);
+        }
+        this.render(this._lastEntity, this._lastStates, this._hass);
+      } else {
+        this._playLockedShake();
+      }
+      return;
+    }
+
+    // Unlocked: fire the real action, then immediately re-lock.
+    clearTimeout(this._unlockTimeout);
+    this._locked = true;
+    this._lastTapTime = 0; // prevent phantom double-tap on next tap
+    this._handleAction('tap');
+    this.render(this._lastEntity, this._lastStates, this._hass);
+  }
+
+  _playLockedShake() {
+    const el = this.shadowRoot.getElementById('button-surface');
+    if (!el) return;
+    el.classList.remove('locked-shake');
+    void el.offsetWidth; // force reflow to restart animation
+    el.classList.add('locked-shake');
+  }
+
   _handleAction(type) {
-    const actionCfg = type === 'tap' ? this._config.tap_action : this._config.hold_action;
+    // Use resolved config so [[[ ]]] templates in action fields are honoured
+    const cfg = this._resolvedConfig || this._config;
+    const actionCfg = type === 'tap' ? cfg.tap_action : cfg.hold_action;
     const action = actionCfg?.action || (type === 'tap' ? 'toggle' : 'more-info');
 
-    // Trigger standard haptics feedback if configured
-    const hapticType = actionCfg?.haptic || (type === 'tap' ? 'light' : 'medium');
-    const hapticEvent = new CustomEvent('haptic', { detail: hapticType, bubbles: true, composed: true });
-    this.dispatchEvent(hapticEvent);
-
     if (action === 'none') return;
+
+    // Haptic feedback (only for real actions)
+    const hapticType = actionCfg?.haptic || (type === 'tap' ? 'light' : 'medium');
+    this.dispatchEvent(new CustomEvent('haptic', { detail: hapticType, bubbles: true, composed: true }));
 
     this._performAction(action, actionCfg);
   }
@@ -837,8 +1068,6 @@ class DPCustomButtonCard extends HTMLElement {
         return;
     }
   }
-
-  getCardSize() { return 2; }
 }
 
 customElements.define('dp-custom-button-card', DPCustomButtonCard);
