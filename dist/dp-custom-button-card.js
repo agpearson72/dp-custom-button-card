@@ -2,7 +2,7 @@
  * DP Custom Button Card
  * A high-fidelity, advanced Home Assistant Lovelace card converted from custom:button-card templates.
  * Supports glow filters, complex light color maps (including Twinkly blends), climate variants, and dynamic CSS rain animations.
- * v2.0.7.
+ * v2.0.8
  */
 
 // Cache of compiled [[[ ]]] template bodies, keyed by source code, shared across all card instances.
@@ -756,10 +756,18 @@ class DPCustomButtonCard extends HTMLElement {
   }
 
   // --- Home Assistant Action Router Dispatcher ---
+  // Executes the action directly rather than dispatching a bubbling
+  // 'hass-action' DOM event: the frontend's own action-handling contract
+  // expects the *gesture* ('tap'/'hold'/'double_tap') as detail.action so
+  // it can look up config[`${gesture}_action`] itself. This card already
+  // resolves tap vs hold locally, so sending the resolved verb instead of
+  // the gesture left nothing able to tell tap and hold apart downstream -
+  // tap ended up running hold_action's config. Executing here removes that
+  // ambiguity entirely.
   _handleAction(type) {
     const actionCfg = type === 'tap' ? this._config.tap_action : this._config.hold_action;
     const action = actionCfg?.action || (type === 'tap' ? 'toggle' : 'more-info');
-    
+
     // Trigger standard haptics feedback if configured
     const hapticType = actionCfg?.haptic || (type === 'tap' ? 'light' : 'medium');
     const hapticEvent = new CustomEvent('haptic', { detail: hapticType, bubbles: true, composed: true });
@@ -767,15 +775,58 @@ class DPCustomButtonCard extends HTMLElement {
 
     if (action === 'none') return;
 
-    const event = new CustomEvent('hass-action', {
-      detail: {
-        config: this._config,
-        action: action
-      },
-      bubbles: true,
-      composed: true
-    });
-    this.dispatchEvent(event);
+    this._performAction(action, actionCfg);
+  }
+
+  _performAction(action, actionCfg) {
+    const hass = this._hass;
+    const entityId = (actionCfg && actionCfg.entity) || this._config.entity;
+
+    switch (action) {
+      case 'toggle': {
+        if (!hass || !entityId) return;
+        hass.callService(entityId.split('.')[0], 'toggle', {}, { entity_id: entityId });
+        return;
+      }
+      case 'call-service':
+      case 'perform-action': {
+        const serviceStr = (actionCfg && (actionCfg.perform_action || actionCfg.service)) || '';
+        const dotIndex = serviceStr.indexOf('.');
+        if (!hass || dotIndex < 0) return;
+        const domain = serviceStr.slice(0, dotIndex);
+        const service = serviceStr.slice(dotIndex + 1);
+        const data = (actionCfg && (actionCfg.data || actionCfg.service_data)) || {};
+        const target = (actionCfg && actionCfg.target) || (entityId ? { entity_id: entityId } : undefined);
+        hass.callService(domain, service, data, target);
+        return;
+      }
+      case 'more-info': {
+        if (!entityId) return;
+        this.dispatchEvent(new CustomEvent('hass-more-info', {
+          detail: { entityId },
+          bubbles: true,
+          composed: true
+        }));
+        return;
+      }
+      case 'navigate': {
+        const path = actionCfg && actionCfg.navigation_path;
+        if (!path) return;
+        const replace = !!(actionCfg && actionCfg.navigation_replace);
+        if (replace) history.replaceState(null, '', path);
+        else history.pushState(null, '', path);
+        window.dispatchEvent(new CustomEvent('location-changed', { detail: { replace }, bubbles: true, composed: true }));
+        return;
+      }
+      case 'url': {
+        const url = actionCfg && actionCfg.url_path;
+        if (!url) return;
+        window.open(url, (actionCfg && actionCfg.new_tab === false) ? '_self' : '_blank');
+        return;
+      }
+      default:
+        return;
+    }
   }
 
   getCardSize() { return 2; }
