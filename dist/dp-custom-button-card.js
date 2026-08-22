@@ -2,7 +2,7 @@
  * DP Custom Button Card
  * A high-fidelity, advanced Home Assistant Lovelace card converted from custom:button-card templates.
  * Supports glow filters, complex light color maps (including Twinkly blends), climate variants, and dynamic CSS rain animations.
- * v2.0.8
+ * v2.0.9
  */
 
 // Cache of compiled [[[ ]]] template bodies, keyed by source code, shared across all card instances.
@@ -15,18 +15,27 @@ class DPCustomButtonCard extends HTMLElement {
   }
 
   setConfig(config) {
-    const type = config.type || 'standard';
+    // NOTE: `config.type` is Lovelace's own field identifying which custom
+    // element to instantiate (e.g. "custom:dp-custom-button-card") - HA
+    // passes it straight through into this config object. It is NOT this
+    // card's internal standard/weather/climate variant switch, even though
+    // an earlier version of this file mistakenly reused the same `type`
+    // key for that, which meant the variant switch was always overwritten
+    // by Lovelace's own value and the entity check below always saw a
+    // non-"standard" type. That variant switch now lives under
+    // `card_type` instead, which Lovelace never touches.
+    const cardType = config.card_type || 'standard';
     // 'standard' cards can act as plain action buttons (e.g. calling a
     // service) with no underlying entity; climate/weather still need one
     // to have anything meaningful to render.
-    if (type !== 'standard' && !config.entity && !config.weather_condition_entity) {
+    if (cardType !== 'standard' && !config.entity && !config.weather_condition_entity) {
       throw new Error("You must define an entity.");
     }
     if (this._locked === undefined) {
       this._locked = !!(config.lock && config.lock.enabled);
     }
     this._config = {
-      type: 'standard', // 'standard', 'weather', or 'climate'
+      card_type: 'standard', // 'standard', 'weather', or 'climate'
       aspect_ratio: '1/1',
       size: '28px',
       ...config,
@@ -126,7 +135,7 @@ class DPCustomButtonCard extends HTMLElement {
     const entityId = this._config.entity;
     const entity = entityId ? hass.states[entityId] : null;
 
-    if (entityId && !entity && this._config.type !== 'weather') {
+    if (entityId && !entity && this._config.card_type !== 'weather') {
       this.shadowRoot.innerHTML = `<ha-card style="color: red; padding: 16px;">Entity not found: ${entityId}</ha-card>`;
       return;
     }
@@ -234,7 +243,7 @@ class DPCustomButtonCard extends HTMLElement {
 
     // --- Determine Icon ---
     let icon = 'mdi:lightbulb';
-    if (config.type === 'weather') {
+    if (config.card_type === 'weather') {
       icon = this._getWeatherIcon(entity, states, vars);
     } else if (config.icon) {
       icon = config.icon;
@@ -251,7 +260,7 @@ class DPCustomButtonCard extends HTMLElement {
 
     // --- Determine Icon Color ---
     let iconColor = 'var(--secondary-text-color)';
-    if (config.type === 'climate') {
+    if (config.card_type === 'climate') {
       const hvacAction = String(targetAttrs.hvac_action || '').toLowerCase();
       const hvacMode = String(targetAttrs.hvac_mode || stateStr || '').toLowerCase();
       const combined = hvacAction || hvacMode;
@@ -270,7 +279,7 @@ class DPCustomButtonCard extends HTMLElement {
 
     // --- Subtitle / Label Logic ---
     let subtitleText = '';
-    if (config.type === 'climate') {
+    if (config.card_type === 'climate') {
       // Logic for footers/subtitles handled structurally
     } else {
       if (vars.subtitle) subtitleText = vars.subtitle;
@@ -292,7 +301,7 @@ class DPCustomButtonCard extends HTMLElement {
     let cardBackground = 'var(--ha-card-background, var(--card-background-color))';
     let cardBorder = '1px solid rgba(255,255,255,0.06)';
 
-    if (config.type === 'climate') {
+    if (config.card_type === 'climate') {
       const hvacAction = String(targetAttrs.hvac_action || '').toLowerCase();
       const hvacMode = String(targetAttrs.hvac_mode || stateStr || '').toLowerCase();
       const s = hvacAction || hvacMode;
@@ -319,7 +328,7 @@ class DPCustomButtonCard extends HTMLElement {
     // --- Core Dynamic Layers (Glows & Special Effects) ---
     const underGlowStyle = this._computeUnderGlow(targetAttrs, vars, config, active);
     const glowStyle = this._computeGlow(entity, targetAttrs, vars, config, stateStr);
-    const weatherRainMarkup = (config.type === 'weather') ? this._getWeatherRain(vars, states) : '';
+    const weatherRainMarkup = (config.card_type === 'weather') ? this._getWeatherRain(vars, states) : '';
 
     // --- CSS Position Translation ---
     let flexAlignment = 'center';
@@ -328,7 +337,7 @@ class DPCustomButtonCard extends HTMLElement {
 
     // --- Compose HTML Grid layouts ---
     let gridLayout = '';
-    if (config.type === 'climate') {
+    if (config.card_type === 'climate') {
       let curTemp = targetAttrs.current_temperature || '--';
       if (vars.ambient_sensor && states[vars.ambient_sensor]) {
         curTemp = states[vars.ambient_sensor].state;
@@ -433,7 +442,7 @@ class DPCustomButtonCard extends HTMLElement {
           object-fit: cover;
         }
         ha-icon {
-          --mdc-icon-size: ${config.type === 'climate' ? vars.icon_size_css : config.size};
+          --mdc-icon-size: ${config.card_type === 'climate' ? vars.icon_size_css : config.size};
           color: ${iconColor};
           filter: ${active ? 'drop-shadow(0 6px 10px rgba(0,0,0,0.35))' : 'none'};
         }
@@ -534,7 +543,7 @@ class DPCustomButtonCard extends HTMLElement {
       <ha-card id="button-surface" class="${lockEnabled && this._locked ? 'is-locked' : ''} ${lockEnabled && !this._locked ? 'is-armed' : ''}" style="--rb-rain-color: ${vars.weather_rain_color};${styleCard}">
         <div class="layer gloss-layer"></div>
         <div class="layer underglow-layer"></div>
-        <div class="layer glow-layer" style="${config.type === 'weather' && vars.weather_disable_base_glow ? 'display:none;opacity:0;' : ''}"></div>
+        <div class="layer glow-layer" style="${config.card_type === 'weather' && vars.weather_disable_base_glow ? 'display:none;opacity:0;' : ''}"></div>
         ${weatherRainMarkup}
         ${gridLayout}
         ${lockEnabled ? `<div class="lock-badge"><ha-icon icon="${this._locked ? 'mdi:lock' : 'mdi:lock-open-variant'}"></ha-icon></div>` : ''}
