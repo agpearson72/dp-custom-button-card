@@ -2,7 +2,7 @@
  * DP Custom Button Card
  * A high-fidelity, advanced Home Assistant Lovelace card converted from custom:button-card templates.
  * Supports glow filters, complex light color maps (including Twinkly blends), climate variants, and dynamic CSS rain animations.
- * v2.0.7
+ * v2.0.7.
  */
 
 // Cache of compiled [[[ ]]] template bodies, keyed by source code, shared across all card instances.
